@@ -8,7 +8,7 @@ Hindi+English code-mix voice agent. **Phase 5 (Track A):** Plivo + Silero VAD + 
 
 Note: local ASR is **whisper.cpp** (Whispr), not Ollama. Use a **multilingual** ggml model (no `*.en`) for Hinglish — see [`deploy/whisper_cpp/README.md`](deploy/whisper_cpp/README.md).
 
-**Master planning document (single source of truth):** [`../voice-agent-stitching-plan.md`](../voice-agent-stitching-plan.md).  
+**Master planning document (single source of truth):** [`voice-agent-stitching-plan.md`](voice-agent-stitching-plan.md).  
 Other plan/addenda files are subsets of that master — if they conflict, the master wins.
 
 ```

@@ -1,6 +1,6 @@
 # Latency & barge-in — subset of master plan
 
-**Master (full planning truth):** [`../voice-agent-stitching-plan.md`](../voice-agent-stitching-plan.md) — **§3** (latency diagnosis) and **§7** (three-way barge-in gate).
+**Master (full planning truth):** [`voice-agent-stitching-plan.md`](voice-agent-stitching-plan.md) — **§3** (latency diagnosis) and **§7** (three-way barge-in gate).
 
 This file is a **focused excerpt only**. Locked design lives in the master: noise / genuine / uncertain; rejected finish-sentence and Groq-vs-Kokoro split paths; single-word revisit deferred.
 

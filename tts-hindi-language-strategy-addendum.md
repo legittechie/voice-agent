@@ -1,6 +1,6 @@
 # TTS Hindi dialect — subset of master plan
 
-**Master (full planning truth):** [`../voice-agent-stitching-plan.md`](../voice-agent-stitching-plan.md) — especially **§2** (Hindi TTS exploration) and Phase **8b** / Hindi spike in **§4**.
+**Master (full planning truth):** [`voice-agent-stitching-plan.md`](voice-agent-stitching-plan.md) — especially **§2** (Hindi TTS exploration) and Phase **8b** / Hindi spike in **§4**.
 
 This file is a **focused excerpt only**. Do not add policy here that is not already in the master; promote new decisions to the master first.
 

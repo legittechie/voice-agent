@@ -3,7 +3,7 @@
 **This file is the single source of truth for voice-agent planning.**  
 All other plan notes, addenda, Cursor phase plans, and README “next phases” bullets are **subsets** of this document. If anything conflicts, **this file wins** — update the satellite to match, or fold the new decision here first.
 
-Project root: [`/Users/dhananjayarya/Research/voice-agent`](./voice-agent)
+Project root: this repository (`/Users/dhananjayarya/Research/voice-agent`).
 
 ---
 
@@ -19,11 +19,11 @@ Project root: [`/Users/dhananjayarya/Research/voice-agent`](./voice-agent)
 
 | Satellite | Master sections |
 |---|---|
-| [`voice-agent/tts-upgrade-path-kokoro-to-xtts.md`](./voice-agent/tts-upgrade-path-kokoro-to-xtts.md) | §2 TTS stages, §5, §10 |
-| [`voice-agent/tts-hindi-language-strategy-addendum.md`](./voice-agent/tts-hindi-language-strategy-addendum.md) | §2 Hindi TTS exploration |
-| [`voice-agent/latency-interruption-handling-addendum.md`](./voice-agent/latency-interruption-handling-addendum.md) | §7 Barge-in / latency |
-| [`voice-agent/deploy/runpod/PHASE8a_DEFERRED.md`](./voice-agent/deploy/runpod/PHASE8a_DEFERRED.md) | §4 Track B |
-| [`voice-agent/spikes/hindi-tts/`](./voice-agent/spikes/hindi-tts/) | §2 Hindi TTS spike (offline scorecard) |
+| [`tts-upgrade-path-kokoro-to-xtts.md`](./tts-upgrade-path-kokoro-to-xtts.md) | §2 TTS stages, §5, §10 |
+| [`tts-hindi-language-strategy-addendum.md`](./tts-hindi-language-strategy-addendum.md) | §2 Hindi TTS exploration |
+| [`latency-interruption-handling-addendum.md`](./latency-interruption-handling-addendum.md) | §7 Barge-in / latency |
+| [`deploy/runpod/PHASE8a_DEFERRED.md`](./deploy/runpod/PHASE8a_DEFERRED.md) | §4 Track B |
+| [`spikes/hindi-tts/`](./spikes/hindi-tts/) | §2 Hindi TTS spike (offline scorecard) |
 | Cursor plans (`phase_*`, `barge-in_*`, `hybrid_faq_*`, …) | Matching §4 phase + topic sections |
 
 ---
@@ -123,7 +123,7 @@ Hinglish is the go/no-go language — not “English first, Hindi later.”
 | **2** | **Fine-tuned XTTS-v2** (HF: e.g. Viraj, Abhinay; Common Voice Hindi + IndicTTS) | Stock XTTS Hindi is weak; fine-tunes may keep XTTS-shaped cutover |
 | **3 — light baseline** | **Kokoro 82M** | Fast commercial-free baseline; Hindi secondary — not the quality target |
 
-**Spike method:** offline scorecard first (not hot-path) → Kokoro baseline clips → **IndicF5 primary** → Parler / fine-tuned XTTS only if needed → lock `TTS_BACKEND` or hybrid En-Kokoro+Hi-Indic → then Pipecat wire. Checklist: [`voice-agent/tts-hindi-language-strategy-addendum.md`](./voice-agent/tts-hindi-language-strategy-addendum.md) · spike tree: [`voice-agent/spikes/hindi-tts/`](./voice-agent/spikes/hindi-tts/).
+**Spike method:** offline scorecard first (not hot-path) → Kokoro baseline clips → **IndicF5 primary** → Parler / fine-tuned XTTS only if needed → lock `TTS_BACKEND` or hybrid En-Kokoro+Hi-Indic → then Pipecat wire. Checklist: [`tts-hindi-language-strategy-addendum.md`](./tts-hindi-language-strategy-addendum.md) · spike tree: [`spikes/hindi-tts/`](./spikes/hindi-tts/).
 
 **Spike status (2026-08-11):** Kokoro baselines done. IndicF5 generates but **current ref failed listen** (loud noise). **Listen policy locked:** go/no-go on **8 kHz μ-law previews** (`spikes/hindi-tts/render_pstn_preview.py` → `out/pstn_8k/`), matching Plivo — not native 24 kHz. Next: clean Hindi ref + PSTN re-listen. Live agent remains Kokoro.
 
@@ -246,7 +246,7 @@ If Track B sequence + §3 open items still miss acceptable latency or dialect, *
 #### Hindi TTS exploration ← **NEXT** (before locking 8b; **before** Runpod Whisper)
 Score IndicF5 / Indic Parler-TTS, Hindi fine-tuned XTTS, Kokoro baseline (§2) on `ASR_BACKEND=whisper_cpp`. Lock backend. Main attack on the Hindi-dialect blocker.
 
-**In progress (2026-08-11):** runbook + scripts under [`voice-agent/spikes/hindi-tts/`](./voice-agent/spikes/hindi-tts/). Kokoro scorecard WAVs generated. IndicF5 generate **blocked** until Hugging Face gating + `HF_TOKEN`. See [`SCORECARD.md`](./voice-agent/spikes/hindi-tts/SCORECARD.md).
+**In progress (2026-08-11):** runbook + scripts under [`spikes/hindi-tts/`](./spikes/hindi-tts/). Kokoro scorecard WAVs generated. IndicF5 generate **blocked** until Hugging Face gating + `HF_TOKEN`. See [`SCORECARD.md`](./spikes/hindi-tts/SCORECARD.md).
 
 #### Phase 8b / wire chosen TTS
 Deploy chosen model into Pipecat; prefer local or existing GPU; **Runpod for TTS only if needed**. Naturalness + TTFB + cellular.
