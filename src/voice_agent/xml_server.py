@@ -139,6 +139,7 @@ async def health() -> dict:
         "tts_backend": os.getenv("TTS_BACKEND", "kokoro"),
         "tts_voice_hi": os.getenv("KOKORO_VOICE_HI", "hf_alpha"),
         "tts_voice_en": os.getenv("KOKORO_VOICE_EN", "af_heart"),
+        "tts_speed": os.getenv("TTS_SPEED") or os.getenv("KOKORO_SPEED") or "1.25",
         "memory_backend": os.getenv("MEMORY_BACKEND", "qdrant+mem0"),
         "qdrant_url": os.getenv("QDRANT_URL", "http://127.0.0.1:6333"),
         "redis_url": os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0"),

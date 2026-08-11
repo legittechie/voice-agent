@@ -19,6 +19,11 @@ DEFAULT_HI_VOICE = "hf_alpha"
 DEFAULT_EN_VOICE = "af_heart"
 DEFAULT_HI_LANG = "hi"
 DEFAULT_EN_LANG = "en-us"
+# Kokoro create()/create_stream() multiplier; >1.0 speaks faster.
+# Pipecat hardcodes speed=1.0 — we inject via a thin create_stream wrap.
+DEFAULT_TTS_SPEED = 1.25
+_TTS_SPEED_MIN = 0.5
+_TTS_SPEED_MAX = 2.0
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
@@ -114,6 +119,35 @@ def ensure_nltk_punkt() -> Path:
     _NLTK_READY = True
     logger.info("nltk_punkt_ready path={} downloaded=1", data_dir_str)
     return data_dir
+
+
+def resolve_tts_speed() -> float:
+    """Kokoro speaking-rate multiplier from env (applies to all voices).
+
+    Prefers ``TTS_SPEED``, then ``KOKORO_SPEED``, else ``DEFAULT_TTS_SPEED`` (1.25).
+    Clamped to [0.5, 2.0].
+    """
+    raw = os.getenv("TTS_SPEED", "").strip() or os.getenv("KOKORO_SPEED", "").strip()
+    if not raw:
+        return DEFAULT_TTS_SPEED
+    try:
+        speed = float(raw)
+    except ValueError:
+        logger.warning(
+            "tts_speed_invalid value={!r}; using default={}",
+            raw,
+            DEFAULT_TTS_SPEED,
+        )
+        return DEFAULT_TTS_SPEED
+    if speed < _TTS_SPEED_MIN or speed > _TTS_SPEED_MAX:
+        clamped = min(_TTS_SPEED_MAX, max(_TTS_SPEED_MIN, speed))
+        logger.warning(
+            "tts_speed_clamped raw={} clamped={}",
+            speed,
+            clamped,
+        )
+        return clamped
+    return speed
 
 
 def require_kokoro_config() -> tuple[str, str, str, str, str]:
@@ -246,6 +280,7 @@ class HinglishKokoroTTSService(KokoroTTSService):
         en_voice: str = DEFAULT_EN_VOICE,
         hi_lang: str = DEFAULT_HI_LANG,
         en_lang: str = DEFAULT_EN_LANG,
+        speed: float | None = None,
         model_path: str | None = None,
         voices_path: str | None = None,
         reply_language_ref: dict | None = None,
@@ -263,11 +298,30 @@ class HinglishKokoroTTSService(KokoroTTSService):
         self._en_voice = en_voice
         self._hi_lang = hi_lang
         self._en_lang = en_lang
+        self._speed = float(speed) if speed is not None else resolve_tts_speed()
         self._reply_language_ref = reply_language_ref if reply_language_ref is not None else {}
         self._utterances = 0
         self._audio_bytes = 0
         self._last_ttfb_ms: float | None = None
         self._utt_started: float | None = None
+        # Pipecat KokoroTTSService.run_tts hardcodes speed=1.0; override both
+        # entry points so Hindi + English (and script-split) share one rate.
+        self._install_speed_override(self._speed)
+
+    def _install_speed_override(self, speed: float) -> None:
+        """Force kokoro-onnx create/create_stream to use ``speed``."""
+        orig_stream = self._kokoro.create_stream
+        orig_create = self._kokoro.create
+        configured = float(speed)
+
+        def create_stream(text, voice, speed=1.0, lang="en-us", **kwargs):  # noqa: ARG001
+            return orig_stream(text, voice, speed=configured, lang=lang, **kwargs)
+
+        def create(text, voice, speed=1.0, lang="en-us", **kwargs):  # noqa: ARG001
+            return orig_create(text, voice, speed=configured, lang=lang, **kwargs)
+
+        self._kokoro.create_stream = create_stream
+        self._kokoro.create = create
 
     def _reply_language(self) -> str:
         lang = str(self._reply_language_ref.get("lang") or "hi").strip().lower()
@@ -277,6 +331,7 @@ class HinglishKokoroTTSService(KokoroTTSService):
     def tts_stats(self) -> dict:
         return {
             "tts_backend": "kokoro",
+            "tts_speed": self._speed,
             "tts_utterances": self._utterances,
             "tts_audio_bytes": self._audio_bytes,
             "tts_last_ttfb_ms": self._last_ttfb_ms or 0.0,
@@ -488,6 +543,7 @@ def build_kokoro_tts(
 ) -> HinglishKokoroTTSService:
     """Construct Kokoro TTS from env; models auto-download on first use."""
     backend, hi_voice, en_voice, hi_lang, en_lang = require_kokoro_config()
+    speed = resolve_tts_speed()
     model_path = os.getenv("KOKORO_MODEL_PATH", "").strip() or None
     voices_path = os.getenv("KOKORO_VOICES_PATH", "").strip() or None
     if model_path and not Path(model_path).exists():
@@ -495,13 +551,15 @@ def build_kokoro_tts(
     if voices_path and not Path(voices_path).exists():
         raise RuntimeError(f"KOKORO_VOICES_PATH does not exist: {voices_path}")
     logger.info(
-        "kokoro_config call_id={} backend={} hi_voice={} en_voice={} hi_lang={} en_lang={}",
+        "kokoro_config call_id={} backend={} hi_voice={} en_voice={} "
+        "hi_lang={} en_lang={} speed={}",
         call_id,
         backend,
         hi_voice,
         en_voice,
         hi_lang,
         en_lang,
+        speed,
     )
     return HinglishKokoroTTSService(
         call_id=call_id,
@@ -509,6 +567,7 @@ def build_kokoro_tts(
         en_voice=en_voice,
         hi_lang=hi_lang,
         en_lang=en_lang,
+        speed=speed,
         model_path=model_path,
         voices_path=voices_path,
         reply_language_ref=reply_language_ref,

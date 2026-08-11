@@ -219,10 +219,25 @@ In-process Kokoro; clause chunking + Hinglish voice/lang switch; stream to Plivo
 
 **P4a go/no-go:** spoken e2e on local speech stack (pipeline scorecard, not final Hindi dialect).
 
+**Speaking rate (done 2026-08-12) — Track A→B living:** `TTS_SPEED` (alias `KOKORO_SPEED`) applied in `HinglishKokoroTTSService` for both HI and English voices (Pipecat Kokoro hardcodes `speed=1.0`; we wrap `create`/`create_stream`). Default **1.25** — user-confirmed, **locked for now**, still env-tunable. Clamped roughly `[0.5, 2.0]`. Restart bot to pick up; logged as `kokoro_config … speed=`.
+
 #### Phase 5 — Memory + hybrid FAQ
 Qdrant FAQ + Mem0 + Redis session; LangGraph tools; hybrid retrieval (BM25 + dense + gates + CE re-rank + Redis cache) as implemented in Track A.
 
 **P5 go/no-go:** FAQ hit/miss + memory on Track A stack.
+
+**Lexical hygiene (done 2026-08-12, `cba0aa4`) — Track A→B living:** keep `rank_bm25` **BM25Okapi** for scoring; hybrid preprocess *before* BM25 (`memory_faq._lexical_tokens`):
+
+| Script | Preprocess |
+|---|---|
+| Latin / English | NLTK English stopwords + Snowball English stemmer |
+| Devanagari / Hindi | `indic-nlp-library` `trivial_tokenize(lang="hi")` + vendored stop list [`data/faq/hindi_stopwords.txt`](./data/faq/hindi_stopwords.txt) (connectors/postpositions incl. `को`) |
+
+**Explicitly not iNLTK** (torch/darwin clash; no stopword API). Restart bot to rebuild in-memory BM25 after preprocess changes (`MEMORY_FAQ_REBUILD` not required for lexical-only).
+
+**Why:** live dial showed `को`-only overlap inflated lex≈0.595 and falsely accepted `pmkisan-what__hi` (DF=1/32 + soft BM25 norm + `lex >= GATE_HIGH`).
+
+Same commit (FAQ corpus, not stopwords): bilingual packs `schemes.en.json` / `schemes.hi.json` + multilingual dense embedder (`paraphrase-multilingual-MiniLM-L12-v2`).
 
 #### Phase 7a — Prototype reliability + barge-in gate
 Timeouts; ASR soft-timeout filler; three-way barge-in gate (§7); logging backends + `barge_in_*` counters.
@@ -339,6 +354,8 @@ Live dial: one-word user fragments are effectively ignored. **Keep that for now*
 4. **Groq LLM A/B (later)** — GPT-OSS 20B vs Llama 4 Scout (§2.1); offline / when convenient  
 
 5. Barge-in anti-thrash — three-way gate live validation — **done** (e85a96c8 + live cough)  
+5b. Hindi FAQ BM25 lexical hygiene (hybrid EN/HI stop preprocess; no iNLTK) — **done 2026-08-12** (`cba0aa4`; §4 Phase 5)  
+5c. Kokoro TTS speaking rate (`TTS_SPEED` / `KOKORO_SPEED`, default 1.25 locked for now) — **done 2026-08-12** (§4 Phase 4a)  
 6. **Hindi TTS dialect exploration** ← **next** — IndicF5 / fine-tuned XTTS / Kokoro (§2); keep local whisper.cpp  
 7. Track B TTS wire (8b-shaped) — chosen backend on PSTN  
 8. Latency polish (living) — local stack first  
