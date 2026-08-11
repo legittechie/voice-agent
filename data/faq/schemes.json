@@ -1,0 +1,114 @@
+[
+  {
+    "id": "pmkisan-what",
+    "title": "PM-Kisan overview",
+    "question": "What is PM-Kisan?",
+    "answer": "PM-Kisan is a central scheme that pays eligible farmer families ₹6,000 a year in three installments of ₹2,000.",
+    "keywords": ["pmkisan", "pm-kisan", "kisan", "farmer", "6000", "kisaan", "benefit", "installment"]
+  },
+  {
+    "id": "pmkisan-eligibility",
+    "title": "PM-Kisan eligibility",
+    "question": "Who is eligible for PM-Kisan?",
+    "answer": "Landholding farmer families as defined by the scheme rules are eligible; check the official PM-Kisan portal for your land record status.",
+    "keywords": ["eligible", "eligibility", "pmkisan", "land", "farmer", "landholding", "who can apply"]
+  },
+  {
+    "id": "pmkisan-income",
+    "title": "PM-Kisan income criteria",
+    "question": "Is there an income limit for PM-Kisan?",
+    "answer": "This line does not have a verified income-cap figure for PM-Kisan. Eligibility follows official landholding farmer-family rules on the PM-Kisan portal — do not invent an income limit.",
+    "keywords": ["income", "limit", "salary", "earnings", "cap", "pmkisan", "criteria", "rupees"]
+  },
+  {
+    "id": "pmkisan-citizenship",
+    "title": "PM-Kisan citizenship",
+    "question": "Do I need Indian citizenship for PM-Kisan?",
+    "answer": "PM-Kisan is for eligible Indian landholding farmer families under scheme rules. Exact citizenship and land proofs are verified on the official PM-Kisan portal — I cannot decide your personal case on this call.",
+    "keywords": ["citizenship", "citizen", "indian", "nri", "passport", "pmkisan"]
+  },
+  {
+    "id": "pmkisan-status",
+    "title": "PM-Kisan status check",
+    "question": "How do I check PM-Kisan payment status?",
+    "answer": "Check installment status on the official PM-Kisan website with your Aadhaar-linked registration; I cannot look up your personal account here.",
+    "keywords": ["status", "payment", "installment", "pmkisan", "check"]
+  },
+  {
+    "id": "pmkisan-land",
+    "title": "PM-Kisan land records",
+    "question": "What land records are needed for PM-Kisan?",
+    "answer": "You need valid landholding records as required by your state and the PM-Kisan portal. Exact document lists vary by state — confirm on the official portal.",
+    "keywords": ["land", "record", "khata", "survey", "acre", "hectare", "pmkisan", "documents"]
+  },
+  {
+    "id": "ayushman-what",
+    "title": "Ayushman Bharat overview",
+    "question": "What is Ayushman Bharat?",
+    "answer": "Ayushman Bharat PM-JAY is a health cover scheme for eligible families for hospital care at empaneled hospitals.",
+    "keywords": ["ayushman", "pmjay", "pm-jay", "health", "hospital"]
+  },
+  {
+    "id": "ayushman-card",
+    "title": "Ayushman card",
+    "question": "How do I get an Ayushman card?",
+    "answer": "Eligible families can generate or download the Ayushman card via the official PM-JAY app or beneficiary portal after verification.",
+    "keywords": ["ayushman", "card", "download", "beneficiary"]
+  },
+  {
+    "id": "ayushman-eligibility",
+    "title": "Ayushman eligibility",
+    "question": "Who is eligible for Ayushman Bharat?",
+    "answer": "Eligibility follows SECC and state beneficiary lists for PM-JAY. Confirm your status on the official Ayushman / PM-JAY portal — I cannot look up your personal enrollment here.",
+    "keywords": ["ayushman", "eligible", "eligibility", "pmjay", "secc", "beneficiary"]
+  },
+  {
+    "id": "ration-card",
+    "title": "Ration card basics",
+    "question": "What is a ration card used for?",
+    "answer": "A ration card lets eligible households get subsidized food grains from fair price shops under the public distribution system.",
+    "keywords": ["ration", "pds", "food", "grains", "fair price"]
+  },
+  {
+    "id": "ration-eligibility",
+    "title": "Ration card eligibility",
+    "question": "Who can get a ration card?",
+    "answer": "Ration card eligibility is set by state PDS rules and household category. Apply or check status through your state food / PDS portal — exact income or category cuts vary by state.",
+    "keywords": ["ration", "eligible", "pds", "bpl", "apl", "household"]
+  },
+  {
+    "id": "uan-epfo",
+    "title": "EPFO UAN",
+    "question": "What is a UAN for EPFO?",
+    "answer": "UAN is your Universal Account Number that links your EPF membership across jobs; manage it on the EPFO member portal.",
+    "keywords": ["uan", "epfo", "pf", "provident"]
+  },
+  {
+    "id": "account-balance",
+    "title": "Account balance",
+    "question": "Can you tell me my account balance?",
+    "answer": "I cannot see personal account balances on this call. Use your bank app or official portal after verifying your identity there.",
+    "keywords": ["balance", "account", "bank", "paisa", "amount"]
+  },
+  {
+    "id": "call-hours",
+    "title": "Helpline hours",
+    "question": "When can I call for help?",
+    "answer": "This voice line answers scheme FAQs during service hours; for time-sensitive account issues use the official helpline listed on the scheme portal.",
+    "keywords": ["hours", "helpline", "timing", "call", "support"]
+  },
+  {
+    "id": "language",
+    "title": "Language support",
+    "question": "Can you speak Hindi and English?",
+    "answer": "Haan — I can reply in Hindi, English, or simple Hinglish. Ask your scheme question in whichever is easier.",
+    "keywords": ["hindi", "english", "hinglish", "language", "bhasha"]
+  },
+  {
+    "id": "portal-only-detail",
+    "title": "Portal-only details",
+    "question": "Can you confirm my personal scheme enrollment?",
+    "answer": "I cannot confirm personal enrollment, payment, or account details on this call. Use the official scheme portal after login for your own record.",
+    "keywords": ["enrollment", "personal", "my account", "registered", "verification", "aadhaar status"]
+  }
+]

@@ -1,0 +1,16 @@
+# Spike venv ONLY — never install into the voice-agent project .venv
+# Prefer: python3.10 -m venv .venv && pip install -r requirements-indicf5.txt
+
+transformers>=4.49.0,<4.50
+accelerate>=0.33.0,<0.34
+huggingface_hub>=0.29.0
+soundfile>=0.12.1
+numpy>=1.26,<2.1
+safetensors>=0.4.3
+scipy>=1.13.0,<1.15
+sentencepiece>=0.2.0
+protobuf>=4.25.3,<5
+# torchaudio>=2.9 load() requires torchcodec (see IndicF5 ref WAV load)
+torchcodec>=0.15.0
+# Upstream package (pulls f5-tts stack)
+git+https://github.com/ai4bharat/IndicF5.git

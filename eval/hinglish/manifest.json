@@ -1,0 +1,41 @@
+{
+  "description": "Track A Phase 2a Hinglish ASR scorecard (code-mix; Latin + Devanagari refs)",
+  "wer_pass_threshold": 0.65,
+  "notes": "English-only *.en models must fail (hard reject). Multilingual models may emit Devanagari under language=auto — score takes min WER across reference_alts. Fixtures are macOS-say Latin Hinglish; threshold is a pipeline bar, not production CER.",
+  "fixtures": [
+    {
+      "id": "hinglish_greeting",
+      "wav": "wav/hinglish_greeting.wav",
+      "reference": "namaste mera naam rahul hai",
+      "reference_alts": [
+        "नमस्ते मेरा नाम राहुल है"
+      ],
+      "tags": ["hinglish", "latin"]
+    },
+    {
+      "id": "hinglish_appointment",
+      "wav": "wav/hinglish_appointment.wav",
+      "reference": "mujhe kal subah appointment book karna hai",
+      "reference_alts": [
+        "मुझे कल सुबह अपॉइंटमेंट बुक करना है"
+      ],
+      "tags": ["hinglish", "latin"]
+    },
+    {
+      "id": "hinglish_callback",
+      "wav": "wav/hinglish_callback.wav",
+      "reference": "please callback later main busy hoon",
+      "reference_alts": [
+        "please call back later main busy hoon",
+        "please call back later main busy home"
+      ],
+      "tags": ["hinglish", "latin"]
+    },
+    {
+      "id": "english_control",
+      "wav": "wav/english_control.wav",
+      "reference": "and so my fellow americans ask not what your country can do for you ask what you can do for your country",
+      "tags": ["english", "control"]
+    }
+  ]
+}

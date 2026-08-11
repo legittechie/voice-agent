@@ -1,0 +1,3 @@
+repo=github.com/ai4bharat/IndicF5
+file=prompts/PAN_F_HAPPY_00001.wav
+source=README.md example

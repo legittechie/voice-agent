@@ -1,0 +1,41 @@
+[
+  {
+    "id": "latin_force_hi",
+    "voice": "hf_alpha",
+    "lang": "hi",
+    "text": "This is Greek English pronunciation. Please check the PM-Kisan portal and OTP status.",
+    "wav": "latin_force_hi.wav"
+  },
+  {
+    "id": "latin_prod_en",
+    "voice": "af_heart",
+    "lang": "en-us",
+    "text": "This is Greek English pronunciation. Please check the PM-Kisan portal and OTP status.",
+    "wav": "latin_prod_en.wav"
+  },
+  {
+    "id": "mixed_greek_force_hi",
+    "voice": "hf_alpha",
+    "lang": "hi",
+    "text": "यह Greek English उच्चारण है।",
+    "wav": "mixed_greek_force_hi.wav"
+  },
+  {
+    "id": "mixed_greek_script_split",
+    "parts": [
+      [
+        "hi",
+        "यह "
+      ],
+      [
+        "en",
+        "Greek English "
+      ],
+      [
+        "hi",
+        "उच्चारण है।"
+      ]
+    ],
+    "text": "यह Greek English उच्चारण है।"
+  }
+]

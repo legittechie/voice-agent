@@ -1,0 +1,51 @@
+[project]
+name = "voice-agent"
+version = "0.1.0"
+description = "Plivo ↔ Pipecat voice agent (Track A: whisper.cpp + Groq + Kokoro + memory)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "pipecat-ai[websocket,silero,runner,groq,kokoro]>=1.4.0",
+  "python-dotenv>=1.0.0",
+  "fastapi>=0.115.0",
+  "uvicorn[standard]>=0.32.0",
+  "loguru>=0.7.0",
+  "certifi>=2024.0.0",
+  "aiohttp>=3.9.0",
+  "langgraph>=0.2.0",
+  "langchain-core>=0.3.0",
+  "qdrant-client>=1.12.0",
+  "fastembed>=0.5.0",
+  "mem0ai>=0.1.0",
+  "redis>=5.0.0",
+  "sentence-transformers>=3.0.0",
+  "rank_bm25>=0.2.2",
+  "langgraph-checkpoint-sqlite>=2.0.0",
+]
+
+[project.scripts]
+voice-agent = "voice_agent.xml_server:main"
+voice-agent-hook-plivo = "voice_agent.hook_plivo:main"
+voice-agent-setup = "voice_agent.setup_app:main"
+voice-agent-verify = "voice_agent.verify_phase1:main"
+voice-agent-verify-2a = "voice_agent.verify_phase2a:main"
+voice-agent-verify-3 = "voice_agent.verify_phase3:main"
+voice-agent-verify-4a = "voice_agent.verify_phase4a:main"
+voice-agent-verify-5 = "voice_agent.verify_phase5:main"
+voice-agent-verify-5b = "voice_agent.verify_stage_b:main"
+voice-agent-verify-7a = "voice_agent.verify_phase7a:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[dependency-groups]
+dev = [
+  "ruff>=0.12.0",
+]
+
+[tool.ruff]
+line-length = 100

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "frozen": true,
+  "note": "Do not edit lines mid-spike. Same four texts for every model.",
+  "sample_rate_hint_hz": 24000,
+  "lines": [
+    {
+      "id": "devanagari_faq",
+      "label": "Pure Devanagari scheme FAQ",
+      "text": "पीएम किसान योजना पात्र किसान परिवारों को हर चार महीने में दो हजार रुपये देती है, यानी साल में छह हजार रुपये।"
+    },
+    {
+      "id": "hinglish_mixed",
+      "label": "Hinglish mixed",
+      "text": "Namaste, main aapko PM-Kisan ke baare mein bata sakta hoon. क्या आप eligibility जानना चाहते हैं?"
+    },
+    {
+      "id": "short_phone_turn",
+      "label": "Short phone turn (~15–25 words)",
+      "text": "ठीक है, मैं संक्षेप में बताता हूँ। आधिकारिक पोर्टल पर जाकर अपना स्टेटस चेक कर लीजिए।"
+    },
+    {
+      "id": "numbers_rupee",
+      "label": "Numbers / ₹ amount",
+      "text": "सालाना राशि छह हजार रुपये है, किश्त दो हजार रुपये की होती है, यानी ₹2000 हर चार महीने।"
+    }
+  ]
+}

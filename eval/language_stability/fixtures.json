@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "note": "LanguageManager hysteresis + Devanagari loanword normalize fixtures",
+  "manager_cases": [
+    {
+      "id": "hold_mixed_loanwords",
+      "turns": [
+        "नमस्ते, PM-Kisan OTP status बताओ",
+        "scheme eligibility क्या है"
+      ],
+      "expect_languages": ["hi", "hi"],
+      "expect_actions": ["hold", "hold"]
+    },
+    {
+      "id": "sustained_english_switch",
+      "turns": [
+        "Hello I need help with my account",
+        "Please tell me about the income limit clearly"
+      ],
+      "expect_languages": ["hi", "en"],
+      "expect_actions": ["hold", "switch_en"]
+    },
+    {
+      "id": "explicit_english",
+      "turns": ["Please speak English"],
+      "expect_languages": ["en"],
+      "expect_actions": ["switch_en"]
+    },
+    {
+      "id": "explicit_hindi_back",
+      "setup_lang": "en",
+      "turns": ["हिंदी में बोलो"],
+      "expect_languages": ["hi"],
+      "expect_actions": ["switch_hi"]
+    },
+    {
+      "id": "flipflop_trap",
+      "turns": [
+        "What is the benefit amount please",
+        "ठीक है धन्यवाद",
+        "Can you explain the benefit amount clearly once more"
+      ],
+      "expect_languages": ["hi", "hi", "hi"],
+      "expect_actions": ["hold", "hold", "hold"]
+    }
+  ],
+  "normalize_cases": [
+    {
+      "id": "loanwords_hi",
+      "reply_language": "hi",
+      "in": "Income limit check time for PM scheme",
+      "must_contain": ["इनकम", "लिमिट", "चेक", "टाइम", "पीएम", "स्कीम"],
+      "forbid_latin": true
+    },
+    {
+      "id": "mixed_dev_latin_hi",
+      "reply_language": "hi",
+      "in": "पात्र परिवारों को scheme से 2000 रुपये मिलते हैं",
+      "must_contain": ["स्कीम", "२०००"],
+      "forbid_latin": true
+    },
+    {
+      "id": "english_passthrough",
+      "reply_language": "en",
+      "in": "The benefit is 6000 rupees per year.",
+      "must_contain": ["6000", "benefit"],
+      "forbid_latin": false
+    }
+  ]
+}

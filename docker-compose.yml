@@ -1,0 +1,29 @@
+# Track A Phase 5 — local memory backends (localhost only).
+#
+# TODO before any non-localhost / Runpod / shared host:
+#   - Qdrant: API key + TLS; do not bind 0.0.0.0
+#   - Redis: requirepass (or ACL) + TLS; do not bind 0.0.0.0
+# Phase 5 dial gate does not require that hardening.
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.14.0
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+volumes:
+  qdrant_data:
+  redis_data:

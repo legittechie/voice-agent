@@ -1,0 +1,37 @@
+{
+  "scheme": "generic",
+  "confirm_batch_size": 3,
+  "fields": [
+    {
+      "key": "display_name",
+      "label": "Caller name",
+      "high_stakes": false,
+      "description": "How the caller wants to be addressed"
+    },
+    {
+      "key": "active_scheme",
+      "label": "Scheme of interest",
+      "high_stakes": true,
+      "description": "Which welfare/scheme topic they are asking about"
+    },
+    {
+      "key": "registration_status",
+      "label": "Registration status",
+      "high_stakes": true,
+      "description": "Whether they say they are already registered (yes/no/unknown)"
+    },
+    {
+      "key": "district_or_state",
+      "label": "District or state",
+      "high_stakes": true,
+      "description": "District or state name used for eligibility routing (no PII)"
+    },
+    {
+      "key": "preferred_language",
+      "label": "Preferred language",
+      "high_stakes": false,
+      "description": "hindi / english / hinglish"
+    }
+  ],
+  "patterns": {}
+}
