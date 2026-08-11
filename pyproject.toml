@@ -20,6 +20,8 @@ dependencies = [
   "redis>=5.0.0",
   "sentence-transformers>=3.0.0",
   "rank_bm25>=0.2.2",
+  "nltk>=3.8",
+  "indic-nlp-library>=0.92",
   "langgraph-checkpoint-sqlite>=2.0.0",
 ]
 

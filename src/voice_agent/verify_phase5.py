@@ -92,12 +92,16 @@ def check_faq_seed_and_search() -> CheckResult:
         from voice_agent.memory_faq import seed_faq, search_faq
 
         n = seed_faq()
-        hit = search_faq("What is PM-Kisan?")
+        hit = search_faq("What is PM-Kisan?", preferred_lang="en")
+        hi = search_faq("पीएम किसान क्या है?", preferred_lang="hi")
         miss = search_faq("quantum flux capacitor subsidy xyzzy")
         ok = (
-            n >= 8
+            n >= 16
             and hit.get("status") == "ok"
             and hit.get("answer")
+            and hit.get("lang") == "en"
+            and hi.get("status") == "ok"
+            and hi.get("lang") == "hi"
             and hit.get("status") != "stub"
             and miss.get("status") == "miss"
             and miss.get("hits") == []
@@ -108,9 +112,11 @@ def check_faq_seed_and_search() -> CheckResult:
             title="FAQ upsert + search (ok + honest miss)",
             status="pass" if ok else "fail",
             detail=(
-                f"seeded={n} hit_status={hit.get('status')} path={hit.get('faq_path')} "
+                f"seeded={n} en={hit.get('status')}/{hit.get('lang')}/{hit.get('doc_id')} "
+                f"hi={hi.get('status')}/{hi.get('lang')}/{hi.get('doc_id')} "
                 f"miss_status={miss.get('status')} failure={miss.get('faq_failure_class')} "
-                f"answer={str(hit.get('answer') or '')[:80]!r}"
+                f"answer_en={str(hit.get('answer') or '')[:60]!r} "
+                f"answer_hi={str(hi.get('answer') or '')[:60]!r}"
             ),
         )
     except Exception as exc:  # noqa: BLE001
@@ -140,14 +146,18 @@ def check_faq_hybrid() -> CheckResult:
         warm_reranker()
         invalidate_faq_cache()
 
-        keyword = search_faq("pmkisan 6000 farmer installment")
-        paraphrase = search_faq("Tell me about the farmer scheme that pays six thousand a year")
-        income = search_faq("Is there an income limit for PM-Kisan?")
+        keyword = search_faq("pmkisan 6000 farmer installment", preferred_lang="en")
+        paraphrase = search_faq(
+            "Tell me about the farmer scheme that pays six thousand a year",
+            preferred_lang="en",
+        )
+        income = search_faq("Is there an income limit for PM-Kisan?", preferred_lang="en")
+        hindi = search_faq("पीएम किसान योजना क्या है?", preferred_lang="hi")
         nonsense = search_faq("quantum flux capacitor subsidy xyzzy")
 
         # Second identical query should prefer cache after first ok.
-        again = search_faq("What is PM-Kisan?")
-        cached = search_faq("What is PM-Kisan?")
+        again = search_faq("What is PM-Kisan?", preferred_lang="en")
+        cached = search_faq("What is PM-Kisan?", preferred_lang="en")
 
         tool = run_memory_tool(
             "lookup_faq",
@@ -168,6 +178,11 @@ def check_faq_hybrid() -> CheckResult:
 
         paths_ok = keyword.get("status") == "ok" and paraphrase.get("status") == "ok"
         income_ok = income.get("status") == "ok" and "income" in str(income.get("answer") or "").lower()
+        hindi_ok = (
+            hindi.get("status") == "ok"
+            and hindi.get("lang") == "hi"
+            and str(hindi.get("doc_id") or "").endswith("__hi")
+        )
         miss_ok = (
             nonsense.get("status") == "miss"
             and nonsense.get("hits") == []
@@ -183,7 +198,16 @@ def check_faq_hybrid() -> CheckResult:
             k in keyword for k in ("faq_lex_score", "faq_sem_score", "faq_overall", "faq_path")
         )
 
-        ok = paths_ok and income_ok and miss_ok and cache_ok and tool_ok and guard_ok and fields_ok
+        ok = (
+            paths_ok
+            and income_ok
+            and hindi_ok
+            and miss_ok
+            and cache_ok
+            and tool_ok
+            and guard_ok
+            and fields_ok
+        )
         return CheckResult(
             id="faq-hybrid",
             title="FAQ hybrid (lex/sem/cache/grounding)",
@@ -191,6 +215,7 @@ def check_faq_hybrid() -> CheckResult:
             detail=(
                 f"kw={keyword.get('status')}/{keyword.get('faq_path')} "
                 f"para={paraphrase.get('status')}/{paraphrase.get('faq_path')} "
+                f"hi={hindi.get('status')}/{hindi.get('lang')}/{hindi.get('doc_id')} "
                 f"income={income.get('doc_id')} nonsense={nonsense.get('status')} "
                 f"cache={cached.get('faq_path')} guard={overridden} "
                 f"lex={keyword.get('faq_lex_score')} sem={keyword.get('faq_sem_score')}"
@@ -200,6 +225,68 @@ def check_faq_hybrid() -> CheckResult:
         return CheckResult(
             id="faq-hybrid",
             title="FAQ hybrid (lex/sem/cache/grounding)",
+            status="fail",
+            detail=str(exc)[:400],
+        )
+
+
+def check_faq_lex_preprocess() -> CheckResult:
+    """Connector-only Hindi garbage must not BM25-accept PM-Kisan; real HI/EN hits stay ok."""
+    try:
+        from voice_agent.memory_faq import (
+            _bm25_search,
+            _lexical_tokens,
+            build_bm25_index,
+            invalidate_faq_cache,
+            passes_high_accept,
+            seed_faq,
+            search_faq,
+        )
+
+        seed_faq()
+        build_bm25_index()
+        invalidate_faq_cache()
+
+        garbage_q = "नाज़वानों को चूट लाओगुव"
+        tokens = _lexical_tokens(garbage_q)
+        if "को" in tokens:
+            return CheckResult(
+                id="faq-lex-preprocess",
+                title="FAQ lex preprocess (stop को + HI/EN hits)",
+                status="fail",
+                detail=f"को not stripped from tokens={tokens!r}",
+            )
+
+        lex_hits = _bm25_search(garbage_q, top_k=5)
+        top_lex = float(lex_hits[0]["score"]) if lex_hits else 0.0
+        # Lex-alone accept is the bug we fixed; gray-zone rerank is out of scope.
+        lex_alone_ok = top_lex < 0.55 and not passes_high_accept(top_lex, 0.0)
+
+        en = search_faq("What is PM-Kisan?", preferred_lang="en")
+        hi = search_faq("पीएम-किसान क्या है?", preferred_lang="hi")
+        hits_ok = (
+            en.get("status") == "ok"
+            and en.get("lang") == "en"
+            and str(en.get("doc_id") or "").startswith("pmkisan-what")
+            and hi.get("status") == "ok"
+            and hi.get("lang") == "hi"
+            and str(hi.get("doc_id") or "").endswith("__hi")
+        )
+
+        ok = lex_alone_ok and hits_ok
+        return CheckResult(
+            id="faq-lex-preprocess",
+            title="FAQ lex preprocess (stop को + HI/EN hits)",
+            status="pass" if ok else "fail",
+            detail=(
+                f"tokens={tokens!r} top_lex={top_lex:.3f} lex_alone_block={lex_alone_ok} "
+                f"en={en.get('doc_id')} hi={hi.get('doc_id')}"
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return CheckResult(
+            id="faq-lex-preprocess",
+            title="FAQ lex preprocess (stop को + HI/EN hits)",
             status="fail",
             detail=str(exc)[:400],
         )
@@ -509,6 +596,7 @@ def run_all() -> list[CheckResult]:
         check_qdrant(),
         check_faq_seed_and_search(),
         check_faq_hybrid(),
+        check_faq_lex_preprocess(),
         check_mem0_roundtrip(),
         check_session_isolation(),
         check_context_growth_bound(),

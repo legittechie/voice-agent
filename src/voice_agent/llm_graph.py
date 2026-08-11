@@ -195,10 +195,16 @@ class ToolStats:
         # Per-user-turn grounding flags
         self.must_lookup_faq = False
         self.faq_ok_this_turn = False
+        # From LanguageManager — FAQ pack preference (hi|en)
+        self.reply_language = "hi"
 
-    def note_user_turn(self, *, must_lookup_faq: bool) -> None:
+    def note_user_turn(self, *, must_lookup_faq: bool, reply_language: str | None = None) -> None:
         self.must_lookup_faq = bool(must_lookup_faq)
         self.faq_ok_this_turn = False
+        if reply_language is not None:
+            lang = str(reply_language).strip().lower()
+            if lang in ("hi", "en"):
+                self.reply_language = lang
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -213,6 +219,7 @@ class ToolStats:
             "faq_overall": self.faq_overall,
             "faq_failure_class": self.faq_failure_class,
             "faq_grounding_overrides": self.faq_grounding_overrides,
+            "reply_language": self.reply_language,
         }
 
 
@@ -287,7 +294,7 @@ def execute_text_embedded_lookup_faq(
             query = (qm.group(1) if qm else "").strip()
         if not query:
             continue
-        result = search_faq(query)
+        result = search_faq(query, preferred_lang=(stats.reply_language if stats else None))
         if stats is not None:
             stats.memory_faq_calls += 1
             stats.faq_path = str(
@@ -318,40 +325,6 @@ def execute_text_embedded_lookup_faq(
             result.get("faq_overall"),
             query[:120],
         )
-        # #region agent log
-        try:
-            import time as _time
-
-            with open(
-                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
-                "a",
-                encoding="utf-8",
-            ) as _f:
-                _f.write(
-                    json.dumps(
-                        {
-                            "sessionId": "fe7702",
-                            "runId": "post-fix",
-                            "hypothesisId": "F",
-                            "location": "llm_graph.py:text_embedded_faq",
-                            "message": "Executed text-markup lookup_faq",
-                            "data": {
-                                "call_id": call_id,
-                                "query": query[:160],
-                                "status": last_payload.get("status"),
-                                "doc_id": result.get("doc_id"),
-                                "lex": result.get("faq_lex_score"),
-                                "sem": result.get("faq_sem_score"),
-                            },
-                            "timestamp": int(_time.time() * 1000),
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-        except Exception:
-            pass
-        # #endregion
 
     cleaned, _ = strip_tool_call_text(_TEXT_LOOKUP_FAQ_RE.sub("", raw))
     return cleaned.strip(), last_payload
@@ -369,7 +342,10 @@ def run_memory_tool(
     """Execute Phase 5 memory tools (real Qdrant/Mem0 — never stub)."""
     uid = user_id or user_id_for_phone(caller_from)
     if name == "lookup_faq":
-        result = search_faq(str(arguments.get("query") or ""))
+        result = search_faq(
+            str(arguments.get("query") or ""),
+            preferred_lang=(stats.reply_language if stats else None),
+        )
         if stats is not None:
             stats.memory_faq_calls += 1
             stats.faq_path = str(result.get("faq_path") or result.get("retrieval_path") or "")
@@ -420,7 +396,10 @@ def make_tools_schema(
 
     async def handle_lookup_faq(params: FunctionCallParams) -> None:
         # Keep full search metrics in logs; LLM sees stripped payload.
-        raw = search_faq(str((params.arguments or {}).get("query") or ""))
+        raw = search_faq(
+            str((params.arguments or {}).get("query") or ""),
+            preferred_lang=tool_stats.reply_language,
+        )
         tool_stats.memory_faq_calls += 1
         tool_stats.faq_path = str(raw.get("faq_path") or raw.get("retrieval_path") or "")
         tool_stats.faq_lex_score = float(raw.get("faq_lex_score") or 0.0)
@@ -445,46 +424,6 @@ def make_tools_schema(
             raw.get("faq_failure_class") or "",
             raw.get("latency_ms"),
         )
-        # #region agent log
-        try:
-            import json as _json, time as _time
-            _q = str((params.arguments or {}).get("query") or "")
-            with open(
-                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
-                "a",
-                encoding="utf-8",
-            ) as _f:
-                _f.write(
-                    _json.dumps(
-                        {
-                            "sessionId": "fe7702",
-                            "hypothesisId": "A,B,C",
-                            "location": "llm_graph.py:handle_lookup_faq",
-                            "message": "lookup_faq tool result for LLM",
-                            "data": {
-                                "call_id": call_id,
-                                "query": _q[:160],
-                                "status": result.get("status"),
-                                "doc_id": raw.get("doc_id"),
-                                "path": raw.get("faq_path"),
-                                "lex": raw.get("faq_lex_score"),
-                                "sem": raw.get("faq_sem_score"),
-                                "overall": raw.get("faq_overall"),
-                                "faq_ok_this_turn": tool_stats.faq_ok_this_turn,
-                                "speak_from_answer_only": result.get(
-                                    "speak_from_answer_only"
-                                ),
-                                "answer_preview": (result.get("answer") or "")[:120],
-                            },
-                            "timestamp": int(_time.time() * 1000),
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-        except Exception:
-            pass
-        # #endregion
         await params.result_callback(result)
 
     async def handle_get_caller_context(params: FunctionCallParams) -> None:

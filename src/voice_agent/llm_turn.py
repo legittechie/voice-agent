@@ -122,7 +122,10 @@ class LangGraphTurnProcessor(FrameProcessor):
                     self._user_id_ref["uid"] = self._state["user_id"]
                 must_faq = bool(self._state.get("must_lookup_faq"))
                 if self._tool_stats is not None:
-                    self._tool_stats.note_user_turn(must_lookup_faq=must_faq)
+                    self._tool_stats.note_user_turn(
+                        must_lookup_faq=must_faq,
+                        reply_language=decision.current_language,
+                    )
                 self._inject_summary(
                     str(self._state.get("state_summary") or ""),
                     must_lookup_faq=must_faq,

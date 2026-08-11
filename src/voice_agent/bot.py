@@ -164,6 +164,7 @@ async def run_voice_bot(
 
     language_manager = LanguageManager(call_id=call_id)
     reply_language_ref["lang"] = language_manager.current_language
+    tool_stats.reply_language = language_manager.current_language
     graph_turn = LangGraphTurnProcessor(
         call_id=call_id,
         caller_from=caller_from,

@@ -120,8 +120,9 @@ Then dial `PLIVO_PHONE_NUMBER` from an Indian mobile and ask a seeded FAQ (e.g. 
 
 ### Memory notes (Phase 5)
 
-- **FAQ hybrid retrieval (Track A):** parallel in-process BM25 + Qdrant dense (`BAAI/bge-small-en-v1.5`), two-level gates (`MEMORY_FAQ_GATE_HIGH` / `LOW`), gray-zone cross-encoder re-rank (cap `MEMORY_FAQ_RERANK_CAP`), Redis semantic cache `va:faq:cache:` (`MEMORY_FAQ_CACHE_SIM` / `TTL`). Elasticsearch / ColBERT deferred (Track B).
-- **FAQ corpus:** upsert-by-id from [`data/faq/schemes.json`](data/faq/schemes.json) — expand coverage for eligibility/income caveats as ongoing content ownership.
+- **FAQ hybrid retrieval (Track A):** parallel in-process BM25 + Qdrant dense (`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`), two-level gates (`MEMORY_FAQ_GATE_HIGH` / `LOW`), gray-zone cross-encoder re-rank (cap `MEMORY_FAQ_RERANK_CAP`), Redis semantic cache `va:faq:cache:` (`MEMORY_FAQ_CACHE_SIM` / `TTL`). Elasticsearch / ColBERT deferred (Track B). After changing embedder/corpus, restart once with `MEMORY_FAQ_REBUILD=1`.
+- **FAQ lexical preprocess:** hybrid before `rank_bm25` — Latin uses NLTK English stopwords + Snowball stem; Devanagari uses `indic-nlp-library` `trivial_tokenize` + [`data/faq/hindi_stopwords.txt`](data/faq/hindi_stopwords.txt) (strips connectors like `को` that caused false lex accepts). Not iNLTK. Restart the bot to rebuild the in-memory BM25 index after preprocess changes — **no** `MEMORY_FAQ_REBUILD` needed for lexical-only changes.
+- **FAQ corpus:** paired policy packs [`data/faq/schemes.en.json`](data/faq/schemes.en.json) + [`data/faq/schemes.hi.json`](data/faq/schemes.hi.json) (`base_id` + `lang`). `LanguageManager` selects which pack’s answer to speak.
 - **Score mapping:** dense = cosine; lexical = `BM25/(BM25+K)` (`MEMORY_FAQ_BM25_NORM_K`); re-rank = sigmoid(CE logit). `MEMORY_FAQ_SCORE_THRESHOLD` aliases the high gate.
 - **Grounding:** tool returns ok `{answer,doc_id,confidence,source}` or miss with empty hits; prompt + MUST_LOOKUP_FAQ state note; sink guard replaces ungrounded scheme digits when FAQ was required but not ok (`faq_failure_class=grounding`).
 - **Caller memory:** Mem0 + HF MiniLM; collections are **never cross-queried**
@@ -159,7 +160,9 @@ src/voice_agent/
   memory_session.py    # Redis session (phone → user_id)
   llm_graph.py         # LangGraph + real tools
   tts_kokoro.py        # Kokoro ONNX
-data/faq/schemes.json  # Seed FAQ corpus
+data/faq/schemes.en.json  # English policy pack
+data/faq/schemes.hi.json  # Hindi policy pack
+data/faq/README.md        # Pack format notes
 docker-compose.yml     # Qdrant + Redis (localhost)
 scripts/purge_caller_memory.py
 ```

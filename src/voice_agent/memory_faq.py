@@ -11,11 +11,20 @@ Score mapping (0–1 confidence):
 - Lexical (lex): BM25_raw / (BM25_raw + MEMORY_FAQ_BM25_NORM_K), default k=2.0.
 - Re-rank: sigmoid(cross-encoder logit).
 
+Lexical preprocess (before rank_bm25 BM25Okapi — scoring unchanged):
+- Latin text: NLTK English stopwords + Snowball English stemmer.
+- Devanagari text: indic-nlp-library trivial_tokenize(hi) + vendored Hindi
+  stop list (data/faq/hindi_stopwords.txt). No iNLTK (torch/darwin clash).
+Restart bot to rebuild the in-memory BM25 index after preprocess changes;
+MEMORY_FAQ_REBUILD is not required for lexical-only changes.
+
 Gates: accept only if lex >= HIGH, or (sem >= HIGH and lex >= LEX_FLOOR), or
 sem >= SEM_ONLY_HIGH. Otherwise [LOW, …) escalates to re-rank; below LOW → miss.
 
-Seed strategy: upsert-by-id from data/faq/schemes.json.
-Set MEMORY_FAQ_REBUILD=1 once to delete+recreate and invalidate FAQ cache.
+Seed strategy: upsert-by-id from data/faq/schemes.en.json + schemes.hi.json
+(paired base_id + lang). Dense default: paraphrase-multilingual-MiniLM-L12-v2.
+Set MEMORY_FAQ_REBUILD=1 once after embedder/corpus changes to delete+recreate
+and invalidate FAQ cache.
 """
 
 from __future__ import annotations
@@ -37,8 +46,13 @@ from voice_agent.settings import PROJECT_ROOT
 
 DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 DEFAULT_COLLECTION = "voice_faq"
-DEFAULT_FAQ_PATH = PROJECT_ROOT / "data" / "faq" / "schemes.json"
-FASTEMBED_MODEL = "BAAI/bge-small-en-v1.5"
+DEFAULT_FAQ_DIR = PROJECT_ROOT / "data" / "faq"
+DEFAULT_FAQ_EN_PATH = DEFAULT_FAQ_DIR / "schemes.en.json"
+DEFAULT_FAQ_HI_PATH = DEFAULT_FAQ_DIR / "schemes.hi.json"
+DEFAULT_HINDI_STOPWORDS_PATH = DEFAULT_FAQ_DIR / "hindi_stopwords.txt"
+# Legacy single-file path (retired) — kept only for explicit override tests.
+DEFAULT_FAQ_PATH = DEFAULT_FAQ_EN_PATH
+DEFAULT_FASTEMBED_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 VECTOR_SIZE = 384
 DEFAULT_SCORE_THRESHOLD = 0.55
 DEFAULT_GATE_HIGH = 0.55
@@ -53,13 +67,33 @@ DEFAULT_CACHE_TTL_S = 86400
 CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 CACHE_KEY_PREFIX = "va:faq:cache:"
 CACHE_INDEX_KEY = "va:faq:cache:index"
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097f]")
+_LATIN_TOKEN_RE = re.compile(r"[a-z0-9₹]+", flags=re.IGNORECASE)
+_PUNCT_ONLY_RE = re.compile(r"^[\W_]+$", flags=re.UNICODE)
 
 _client = None
 _embedder = None
+_embedder_model_name: str | None = None
 _bm25 = None
 _bm25_docs: list[dict[str, Any]] = []
+_docs_by_id: dict[str, dict[str, Any]] = {}
 _cross_encoder = None
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="faq")
+_lex_preprocess_ready = False
+_en_stopwords: set[str] = set()
+_hi_stopwords: set[str] = set()
+_en_stemmer = None
+
+
+def faq_embed_model() -> str:
+    return (
+        os.getenv("MEMORY_FAQ_EMBED_MODEL", DEFAULT_FASTEMBED_MODEL).strip()
+        or DEFAULT_FASTEMBED_MODEL
+    )
+
+
+# Back-compat alias used in logs/tests.
+FASTEMBED_MODEL = DEFAULT_FASTEMBED_MODEL
 
 
 def qdrant_url() -> str:
@@ -171,11 +205,14 @@ def get_qdrant_client():
 
 
 def get_embedder():
-    global _embedder
-    if _embedder is None:
+    global _embedder, _embedder_model_name
+    name = faq_embed_model()
+    if _embedder is None or _embedder_model_name != name:
         from fastembed import TextEmbedding
 
-        _embedder = TextEmbedding(model_name=FASTEMBED_MODEL)
+        _embedder = TextEmbedding(model_name=name)
+        _embedder_model_name = name
+        logger.info("memory_faq_embedder_ready model={} dim={}", name, VECTOR_SIZE)
     return _embedder
 
 
@@ -213,17 +250,60 @@ def _ensure_collection(*, rebuild: bool) -> None:
         logger.info("memory_faq_collection_created name={} dim={}", name, VECTOR_SIZE)
 
 
+def _normalize_pack_row(row: dict[str, Any], *, default_lang: str, source: Path) -> dict[str, Any]:
+    base_id = str(row.get("base_id") or row.get("id") or "").strip()
+    lang = str(row.get("lang") or default_lang).strip().lower()
+    if lang not in ("en", "hi"):
+        raise RuntimeError(f"FAQ row bad lang={lang!r} in {source}: {row!r}")
+    if not base_id or not row.get("answer"):
+        raise RuntimeError(f"FAQ row missing base_id/answer in {source}: {row!r}")
+    doc_id = f"{base_id}__{lang}"
+    return {
+        "id": doc_id,
+        "base_id": base_id,
+        "lang": lang,
+        "title": row.get("title") or "",
+        "question": row.get("question") or "",
+        "answer": row.get("answer") or "",
+        "keywords": list(row.get("keywords") or []),
+    }
+
+
 def load_faq_docs(path: Path | None = None) -> list[dict[str, Any]]:
-    faq_path = path or DEFAULT_FAQ_PATH
-    if not faq_path.exists():
-        raise RuntimeError(f"FAQ seed file missing: {faq_path}")
-    data = json.loads(faq_path.read_text(encoding="utf-8"))
-    if not isinstance(data, list) or not data:
-        raise RuntimeError(f"FAQ seed empty or invalid: {faq_path}")
-    for row in data:
-        if not row.get("id") or not row.get("answer"):
-            raise RuntimeError(f"FAQ row missing id/answer: {row!r}")
-    return data
+    """Load EN+HI policy packs (or a single explicit path for tests)."""
+    if path is not None:
+        if not path.exists():
+            raise RuntimeError(f"FAQ seed file missing: {path}")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, list) or not data:
+            raise RuntimeError(f"FAQ seed empty or invalid: {path}")
+        default_lang = "hi" if path.name.endswith(".hi.json") else "en"
+        docs = [_normalize_pack_row(row, default_lang=default_lang, source=path) for row in data]
+    else:
+        packs = [
+            (DEFAULT_FAQ_EN_PATH, "en"),
+            (DEFAULT_FAQ_HI_PATH, "hi"),
+        ]
+        docs = []
+        for pack_path, default_lang in packs:
+            if not pack_path.exists():
+                raise RuntimeError(f"FAQ seed file missing: {pack_path}")
+            data = json.loads(pack_path.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not data:
+                raise RuntimeError(f"FAQ seed empty or invalid: {pack_path}")
+            docs.extend(
+                _normalize_pack_row(row, default_lang=default_lang, source=pack_path)
+                for row in data
+            )
+
+    by_id: dict[str, dict[str, Any]] = {}
+    for doc in docs:
+        if doc["id"] in by_id:
+            raise RuntimeError(f"Duplicate FAQ id={doc['id']}")
+        by_id[doc["id"]] = doc
+    global _docs_by_id
+    _docs_by_id = by_id
+    return docs
 
 
 def _doc_lex_text(doc: dict[str, Any]) -> str:
@@ -237,8 +317,177 @@ def _doc_lex_text(doc: dict[str, Any]) -> str:
     ).strip()
 
 
+def _nltk_data_dir() -> Path:
+    override = os.getenv("NLTK_DATA", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return PROJECT_ROOT / "data" / "nltk_data"
+
+
+def _download_nltk_corpora_zip(resource: str, data_dir: Path) -> bool:
+    """Fetch NLTK corpora zip via certifi SSL (macOS python.org often lacks certs)."""
+    import ssl
+    import urllib.request
+    import zipfile
+    from io import BytesIO
+
+    try:
+        import certifi
+    except ImportError:
+        certifi = None  # type: ignore[assignment]
+
+    url = (
+        "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/"
+        f"corpora/{resource}.zip"
+    )
+    ctx = (
+        ssl.create_default_context(cafile=certifi.where())
+        if certifi is not None
+        else ssl.create_default_context()
+    )
+    try:
+        with urllib.request.urlopen(url, context=ctx, timeout=120) as resp:
+            blob = resp.read()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("nltk_corpora_zip_failed resource={} err={}", resource, exc)
+        return False
+
+    corpora = data_dir / "corpora"
+    corpora.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(BytesIO(blob)) as zf:
+        zf.extractall(corpora)
+    return (corpora / resource).exists() or (corpora / f"{resource}.zip").exists()
+
+
+def ensure_nltk_stopwords() -> Path:
+    """Ensure NLTK English stopwords corpus under data/nltk_data. Fail closed."""
+    import nltk
+
+    data_dir = _nltk_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    data_dir_str = str(data_dir)
+    if data_dir_str not in nltk.data.path:
+        nltk.data.path.insert(0, data_dir_str)
+
+    try:
+        nltk.data.find("corpora/stopwords")
+        return data_dir
+    except LookupError:
+        pass
+
+    logger.info("nltk_stopwords_download starting dir={}", data_dir_str)
+    ok = _download_nltk_corpora_zip("stopwords", data_dir)
+    if not ok:
+        ok = bool(nltk.download("stopwords", download_dir=data_dir_str, quiet=True))
+    if not ok:
+        raise RuntimeError(
+            "Failed to download NLTK stopwords (required for FAQ BM25 English preprocess). "
+            "Check network/SSL, then retry bot startup."
+        )
+    nltk.data.find("corpora/stopwords")
+    logger.info("nltk_stopwords_ready path={}", data_dir_str)
+    return data_dir
+
+
+def _load_hindi_stopwords(path: Path | None = None) -> set[str]:
+    stop_path = path or DEFAULT_HINDI_STOPWORDS_PATH
+    if not stop_path.is_file():
+        raise RuntimeError(
+            f"Hindi stopwords file missing: {stop_path}. "
+            "Required for FAQ BM25 Devanagari preprocess."
+        )
+    out: set[str] = set()
+    for line in stop_path.read_text(encoding="utf-8").splitlines():
+        token = line.strip()
+        if not token or token.startswith("#"):
+            continue
+        out.add(token)
+    if "को" not in out:
+        raise RuntimeError(
+            f"Hindi stopwords file {stop_path} must include को (connector false-hit fix)."
+        )
+    return out
+
+
+def ensure_lex_preprocess() -> None:
+    """Lazy-init English + Hindi lexical preprocess. Fail closed on missing deps/data."""
+    global _lex_preprocess_ready, _en_stopwords, _hi_stopwords, _en_stemmer
+    if _lex_preprocess_ready:
+        return
+
+    ensure_nltk_stopwords()
+    from nltk.corpus import stopwords
+    from nltk.stem import SnowballStemmer
+
+    try:
+        from indicnlp.tokenize.indic_tokenize import trivial_tokenize  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "indic-nlp-library is required for Hindi FAQ BM25 tokenize. "
+            "Install: pip install indic-nlp-library"
+        ) from exc
+
+    _en_stopwords = set(stopwords.words("english"))
+    _hi_stopwords = _load_hindi_stopwords()
+    _en_stemmer = SnowballStemmer("english")
+    _lex_preprocess_ready = True
+    logger.info(
+        "memory_faq_lex_preprocess_ready en_stops={} hi_stops={} stemmer=snowball_english "
+        "hi_tokenize=indic_trivial",
+        len(_en_stopwords),
+        len(_hi_stopwords),
+    )
+
+
+def _lexical_tokens_english(text: str) -> list[str]:
+    ensure_lex_preprocess()
+    assert _en_stemmer is not None
+    tokens: list[str] = []
+    for raw in _LATIN_TOKEN_RE.findall((text or "").lower()):
+        if not raw or raw in _en_stopwords:
+            continue
+        stemmed = _en_stemmer.stem(raw)
+        if stemmed and stemmed not in _en_stopwords:
+            tokens.append(stemmed)
+    return tokens
+
+
+def _lexical_tokens_hindi(text: str) -> list[str]:
+    ensure_lex_preprocess()
+    from indicnlp.tokenize.indic_tokenize import trivial_tokenize
+
+    tokens: list[str] = []
+    for raw in trivial_tokenize(text or "", lang="hi"):
+        tok = (raw or "").strip()
+        if not tok or _PUNCT_ONLY_RE.match(tok):
+            continue
+        # Latin fragments inside Hindi text: still apply EN stop+stem.
+        if _LATIN_TOKEN_RE.fullmatch(tok):
+            low = tok.lower()
+            if low in _en_stopwords:
+                continue
+            assert _en_stemmer is not None
+            stemmed = _en_stemmer.stem(low)
+            if stemmed and stemmed not in _en_stopwords:
+                tokens.append(stemmed)
+            continue
+        if tok in _hi_stopwords:
+            continue
+        tokens.append(tok)
+    return tokens
+
+
+def _lexical_tokens(text: str) -> list[str]:
+    """Hybrid BM25 tokens: Devanagari → Indic tokenize + HI stops; else EN stop+stem."""
+    raw = text or ""
+    if _DEVANAGARI_RE.search(raw):
+        return _lexical_tokens_hindi(raw)
+    return _lexical_tokens_english(raw)
+
+
 def _tokenize(text: str) -> list[str]:
-    return [t for t in re.findall(r"[a-z0-9₹]+", (text or "").lower()) if t]
+    """Back-compat alias for BM25 index/query preprocess."""
+    return _lexical_tokens(text)
 
 
 def _norm_bm25(raw: float) -> float:
@@ -246,6 +495,71 @@ def _norm_bm25(raw: float) -> float:
     if raw <= 0:
         return 0.0
     return float(raw / (raw + k))
+
+
+def _normalize_preferred_lang(lang: str | None) -> str | None:
+    if not lang:
+        return None
+    value = str(lang).strip().lower()
+    if value in ("hi", "en"):
+        return value
+    return None
+
+
+def _prefer_lang_best(
+    best: dict[str, Any] | None,
+    *,
+    preferred_lang: str | None,
+    candidates: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Prefer LanguageManager language pack; sibling-swap answer when needed."""
+    if not best:
+        return best
+    pref = _normalize_preferred_lang(preferred_lang)
+    if not pref:
+        return best
+
+    base_id = str(best.get("base_id") or "").strip()
+    if str(best.get("lang") or "") == pref:
+        out = dict(best)
+        out["lang_selected"] = "exact"
+        return out
+
+    same_lang = [c for c in candidates if str(c.get("lang") or "") == pref]
+    if base_id:
+        same_base = [c for c in same_lang if str(c.get("base_id") or "") == base_id]
+        pool = same_base or same_lang
+    else:
+        pool = same_lang
+    if pool:
+        picked = max(pool, key=lambda c: float(c.get("score") or 0.0))
+        out = dict(best)
+        for key in ("doc_id", "title", "question", "answer", "lang", "base_id"):
+            if key in picked:
+                out[key] = picked[key]
+        out["lang_selected"] = "candidate"
+        return out
+
+    if base_id:
+        sibling = _docs_by_id.get(f"{base_id}__{pref}")
+        if sibling is None and not _docs_by_id:
+            # Ensure packs loaded for sibling lookup
+            try:
+                load_faq_docs()
+                sibling = _docs_by_id.get(f"{base_id}__{pref}")
+            except Exception:
+                sibling = None
+        if sibling:
+            out = dict(best)
+            out["doc_id"] = sibling["id"]
+            out["base_id"] = sibling["base_id"]
+            out["lang"] = sibling["lang"]
+            out["title"] = sibling.get("title") or ""
+            out["question"] = sibling.get("question") or ""
+            out["answer"] = sibling.get("answer") or ""
+            out["lang_selected"] = "sibling"
+            return out
+    return best
 
 
 def _sigmoid(x: float) -> float:
@@ -277,8 +591,9 @@ def build_bm25_index(docs: list[dict[str, Any]] | None = None) -> int:
     global _bm25, _bm25_docs
     from rank_bm25 import BM25Okapi
 
+    ensure_lex_preprocess()
     _bm25_docs = list(docs if docs is not None else load_faq_docs())
-    corpus = [_tokenize(_doc_lex_text(d)) for d in _bm25_docs]
+    corpus = [_lexical_tokens(_doc_lex_text(d)) for d in _bm25_docs]
     _bm25 = BM25Okapi(corpus)
     logger.info("memory_faq_bm25_ready docs={}", len(_bm25_docs))
     return len(_bm25_docs)
@@ -388,6 +703,8 @@ def _cache_store(
     *,
     answer: str,
     doc_id: str,
+    base_id: str = "",
+    lang: str = "",
 ) -> None:
     try:
         from voice_agent.memory_session import require_redis
@@ -402,6 +719,8 @@ def _cache_store(
             "embed": [float(x) for x in query_vec],
             "answer": answer,
             "doc_id": doc_id,
+            "base_id": base_id,
+            "lang": lang,
             "ts": time.time(),
         }
         ttl = faq_cache_ttl_s()
@@ -440,6 +759,8 @@ def seed_faq(*, path: Path | None = None) -> int:
                 vector=vec,
                 payload={
                     "doc_id": doc["id"],
+                    "base_id": doc.get("base_id") or "",
+                    "lang": doc.get("lang") or "",
                     "title": doc.get("title") or "",
                     "question": doc.get("question") or "",
                     "answer": doc.get("answer") or "",
@@ -456,7 +777,7 @@ def seed_faq(*, path: Path | None = None) -> int:
         "memory_faq_seeded collection={} count={} embedder=fastembed model={}",
         faq_collection(),
         len(points),
-        FASTEMBED_MODEL,
+        faq_embed_model(),
     )
     return len(points)
 
@@ -464,7 +785,7 @@ def seed_faq(*, path: Path | None = None) -> int:
 def _bm25_search(query: str, *, top_k: int = 10) -> list[dict[str, Any]]:
     _ensure_bm25()
     assert _bm25 is not None
-    tokens = _tokenize(query)
+    tokens = _lexical_tokens(query)
     if not tokens:
         return []
     scores = _bm25.get_scores(tokens)
@@ -478,6 +799,8 @@ def _bm25_search(query: str, *, top_k: int = 10) -> list[dict[str, Any]]:
         hits.append(
             {
                 "doc_id": doc["id"],
+                "base_id": doc.get("base_id") or "",
+                "lang": doc.get("lang") or "",
                 "title": doc.get("title") or "",
                 "question": doc.get("question") or "",
                 "answer": doc.get("answer") or "",
@@ -502,6 +825,8 @@ def _dense_search(query_vec: list[float], *, top_k: int = 10) -> list[dict[str, 
         hits.append(
             {
                 "doc_id": payload.get("doc_id"),
+                "base_id": payload.get("base_id") or "",
+                "lang": payload.get("lang") or "",
                 "title": payload.get("title") or "",
                 "question": payload.get("question") or "",
                 "answer": payload.get("answer") or "",
@@ -608,6 +933,9 @@ def _ok_payload(
         "query": query,
         "answer": best.get("answer") or "",
         "doc_id": best.get("doc_id") or "",
+        "base_id": best.get("base_id") or "",
+        "lang": best.get("lang") or "",
+        "lang_selected": best.get("lang_selected") or "",
         "confidence": round(float(best.get("score") or overall), 4),
         "source": best.get("method") or path,
         "retrieval_path": path,
@@ -664,8 +992,17 @@ def _miss_payload(
     }
 
 
-def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
-    """Hybrid FAQ search. Never returns status='stub'. Miss payloads omit weak hits."""
+def search_faq(
+    query: str,
+    *,
+    top_k: int = 10,
+    preferred_lang: str | None = None,
+) -> dict[str, Any]:
+    """Hybrid FAQ search. Never returns status='stub'. Miss payloads omit weak hits.
+
+    ``preferred_lang`` must come from LanguageManager (via ToolStats), not a
+    second detector. When set to hi/en, prefer that policy pack / sibling answer.
+    """
     started = time.perf_counter()
     query = (query or "").strip()
     if not query:
@@ -685,6 +1022,7 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
     low = faq_gate_low()
     if low > high:
         low = high
+    pref = _normalize_preferred_lang(preferred_lang)
 
     # Embed once — reused by cache + dense.
     query_vec = embed_texts([query])[0]
@@ -692,41 +1030,30 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
     cached = _cache_lookup(query, query_vec)
     if cached is not None:
         cached["latency_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        if pref and cached.get("status") == "ok":
+            best = {
+                "doc_id": cached.get("doc_id") or "",
+                "base_id": cached.get("base_id")
+                or str(cached.get("doc_id") or "").rsplit("__", 1)[0],
+                "lang": cached.get("lang") or "",
+                "title": cached.get("title") or "",
+                "question": cached.get("question") or "",
+                "answer": cached.get("answer") or "",
+                "score": cached.get("confidence") or 0.0,
+            }
+            preferred = _prefer_lang_best(best, preferred_lang=pref, candidates=[best])
+            if preferred:
+                cached["answer"] = preferred.get("answer") or cached.get("answer")
+                cached["doc_id"] = preferred.get("doc_id") or cached.get("doc_id")
+                cached["base_id"] = preferred.get("base_id") or ""
+                cached["lang"] = preferred.get("lang") or ""
+                cached["lang_selected"] = preferred.get("lang_selected") or "cache"
         logger.info(
-            "memory_faq_search path=cache status=ok conf={} latency_ms={}",
+            "memory_faq_search path=cache status=ok conf={} lang={} latency_ms={}",
             cached.get("confidence"),
+            cached.get("lang"),
             cached.get("latency_ms"),
         )
-        # #region agent log
-        try:
-            import json as _json, time as _time
-            with open(
-                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
-                "a",
-                encoding="utf-8",
-            ) as _f:
-                _f.write(
-                    _json.dumps(
-                        {
-                            "sessionId": "fe7702",
-                            "hypothesisId": "E",
-                            "location": "memory_faq.py:cache_hit",
-                            "message": "FAQ semantic cache hit",
-                            "data": {
-                                "query": (query or "")[:160],
-                                "doc_id": cached.get("doc_id"),
-                                "confidence": cached.get("confidence"),
-                                "answer_preview": (cached.get("answer") or "")[:120],
-                            },
-                            "timestamp": int(_time.time() * 1000),
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-        except Exception:
-            pass
-        # #endregion
         return cached
 
     stage_k = max(top_k, faq_rerank_cap())
@@ -745,6 +1072,7 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
     fut_sem = _pool.submit(_sem)
     lex_hits, lex_ms = fut_lex.result()
     sem_hits, sem_ms = fut_sem.result()
+    all_candidates = lex_hits + sem_hits
 
     lex_conf = float(lex_hits[0]["score"]) if lex_hits else 0.0
     sem_conf = float(sem_hits[0]["score"]) if sem_hits else 0.0
@@ -764,6 +1092,21 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
             sem_ms=sem_ms,
         )
 
+    def _finalize_ok(best: dict[str, Any], *, path: str, **payload_kw: Any) -> dict[str, Any]:
+        preferred = _prefer_lang_best(
+            best, preferred_lang=pref, candidates=all_candidates
+        ) or best
+        result = _ok_payload(query=query, best=preferred, path=path, **payload_kw)
+        _cache_store(
+            query,
+            query_vec,
+            answer=result["answer"],
+            doc_id=str(result["doc_id"]),
+            base_id=str(result.get("base_id") or ""),
+            lang=str(result.get("lang") or ""),
+        )
+        return result
+
     # High confidence — accept via RRF over first-stage lists.
     # Lex floor blocks "nearest scheme" semantic-only false positives.
     if passes_high_accept(lex_conf, sem_conf):
@@ -774,9 +1117,8 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
             else:
                 best = sem_hits[0] if sem_hits else lex_hits[0]
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        result = _ok_payload(
-            query=query,
-            best=best,
+        result = _finalize_ok(
+            best,
             path="first_stage",
             lex_conf=lex_conf,
             sem_conf=sem_conf,
@@ -785,95 +1127,19 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
             lex_ms=lex_ms,
             sem_ms=sem_ms,
         )
-        _cache_store(query, query_vec, answer=result["answer"], doc_id=str(result["doc_id"]))
         logger.info(
             "memory_faq_search path=first_stage status=ok lex={:.3f} sem={:.3f} "
-            "overall={:.3f} doc_id={} lex_ms={:.0f} sem_ms={:.0f} latency_ms={}",
+            "overall={:.3f} doc_id={} lang={} lex_ms={:.0f} sem_ms={:.0f} latency_ms={}",
             lex_conf,
             sem_conf,
             overall,
             result.get("doc_id"),
+            result.get("lang"),
             lex_ms,
             sem_ms,
             latency_ms,
         )
-        # #region agent log
-        try:
-            import json as _json, time as _time
-            with open(
-                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
-                "a",
-                encoding="utf-8",
-            ) as _f:
-                _f.write(
-                    _json.dumps(
-                        {
-                            "sessionId": "fe7702",
-                            "runId": "post-fix",
-                            "hypothesisId": "A",
-                            "location": "memory_faq.py:first_stage_ok",
-                            "message": "FAQ accepted first_stage ok",
-                            "data": {
-                                "query": (query or "")[:160],
-                                "doc_id": result.get("doc_id"),
-                                "lex": round(lex_conf, 4),
-                                "sem": round(sem_conf, 4),
-                                "overall": round(overall, 4),
-                                "gate_high": high,
-                                "gate_low": low,
-                                "lex_floor": faq_lex_floor(),
-                                "sem_only_high": faq_sem_only_high(),
-                                "lex_near_zero": lex_conf < 0.05,
-                                "answer_preview": (result.get("answer") or "")[:120],
-                            },
-                            "timestamp": int(_time.time() * 1000),
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-        except Exception:
-            pass
-        # #endregion
         return result
-
-    # #region agent log
-    if overall >= high:
-        try:
-            import json as _json, time as _time
-            with open(
-                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
-                "a",
-                encoding="utf-8",
-            ) as _f:
-                _f.write(
-                    _json.dumps(
-                        {
-                            "sessionId": "fe7702",
-                            "runId": "post-fix",
-                            "hypothesisId": "A",
-                            "location": "memory_faq.py:lex_floor_block",
-                            "message": "Blocked weak semantic-only first_stage accept",
-                            "data": {
-                                "query": (query or "")[:160],
-                                "lex": round(lex_conf, 4),
-                                "sem": round(sem_conf, 4),
-                                "overall": round(overall, 4),
-                                "lex_floor": faq_lex_floor(),
-                                "sem_only_high": faq_sem_only_high(),
-                                "top_sem_doc": (
-                                    (sem_hits[0].get("doc_id") if sem_hits else None)
-                                ),
-                            },
-                            "timestamp": int(_time.time() * 1000),
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-        except Exception:
-            pass
-    # #endregion
 
     # Hard miss before re-rank.
     if overall < low:
@@ -902,6 +1168,7 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
     # Gray zone — merge/dedupe + cross-encoder re-rank.
     cap = faq_rerank_cap()
     candidates = _merge_candidates(lex_hits, sem_hits, cap=cap)
+    all_candidates = candidates + all_candidates
     t_rr = time.perf_counter()
     ranked = _rerank(query, candidates)
     rerank_ms = (time.perf_counter() - t_rr) * 1000
@@ -910,9 +1177,8 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
 
     if best and rr_score >= high and best.get("answer"):
-        result = _ok_payload(
-            query=query,
-            best=best,
+        result = _finalize_ok(
+            best,
             path="rerank",
             lex_conf=lex_conf,
             sem_conf=sem_conf,
@@ -924,13 +1190,13 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
         )
         result["faq_overall"] = round(rr_score, 4)
         result["confidence"] = round(rr_score, 4)
-        _cache_store(query, query_vec, answer=result["answer"], doc_id=str(result["doc_id"]))
         logger.info(
             "memory_faq_search path=rerank status=ok rr={:.3f} lex={:.3f} sem={:.3f} "
-            "rerank_ms={:.0f} latency_ms={}",
+            "lang={} rerank_ms={:.0f} latency_ms={}",
             rr_score,
             lex_conf,
             sem_conf,
+            result.get("lang"),
             rerank_ms,
             latency_ms,
         )
