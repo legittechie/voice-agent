@@ -54,6 +54,12 @@ from voice_agent.session_capture import SessionTurnCapture
 from voice_agent.stt_whisper_cpp import WhisperCppSTTService, require_whisper_cpp_config
 from voice_agent.transcript_log import TranscriptLogger
 from voice_agent.tts_kokoro import build_kokoro_tts, require_kokoro_config
+from voice_agent.debug_poor_hindi_kokoro import (
+    ensure_run_dir,
+    finalize_stage2,
+    probe_enabled,
+    reset_probe_state_for_call,
+)
 
 load_dotenv(override=True)
 
@@ -130,6 +136,7 @@ async def run_voice_bot(
 
     tool_stats = ToolStats()
     user_id_ref: dict = {"uid": user_id}
+    reply_language_ref: dict = {"lang": "hi"}
     tools = make_tools_schema(
         call_id=call_id,
         caller_from=caller_from,
@@ -153,12 +160,18 @@ async def run_voice_bot(
             ),
         ),
     )
+    from voice_agent.language_manager import LanguageManager
+
+    language_manager = LanguageManager(call_id=call_id)
+    reply_language_ref["lang"] = language_manager.current_language
     graph_turn = LangGraphTurnProcessor(
         call_id=call_id,
         caller_from=caller_from,
         llm_context=context,
         user_id_ref=user_id_ref,
         tool_stats=tool_stats,
+        language_manager=language_manager,
+        reply_language_ref=reply_language_ref,
     )
 
     groq_extra = groq_model_extra(groq_model)
@@ -198,7 +211,7 @@ async def run_voice_bot(
         on_reply=on_assistant_reply,
         tool_stats=tool_stats,
     )
-    tts = build_kokoro_tts(call_id=call_id)
+    tts = build_kokoro_tts(call_id=call_id, reply_language_ref=reply_language_ref)
 
     pipeline = Pipeline(
         [
@@ -238,10 +251,20 @@ async def run_voice_bot(
             groq_model,
             caller_from or "-",
         )
+        if probe_enabled():
+            # Dumps only — do not force a PM-Kisan (or any) test utterance.
+            ensure_run_dir()
+        # Seed REPLY_LANGUAGE before first user turn (default Hindi).
+        graph_turn._inject_summary(  # noqa: SLF001
+            "Call just connected; greet and follow identity state.",
+            reply_language=reply_language_ref.get("lang", "hi"),
+        )
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
         logger.info("client_disconnected call_id={}", call_id)
+        if probe_enabled():
+            finalize_stage2(sample_rate=8000)
         await stt.cleanup()
 
         hangup_write_errors = 0
@@ -352,11 +375,17 @@ async def run_bot_from_websocket(websocket, body_data: dict | None = None) -> No
     require_groq_config()
     require_kokoro_config()
 
+    from pipecat.frames.frames import AudioRawFrame
     from pipecat.serializers.plivo import PlivoFrameSerializer
     from pipecat.transports.websocket.fastapi import (
         FastAPIWebsocketParams,
         FastAPIWebsocketTransport,
     )
+
+    from voice_agent.debug_poor_hindi_kokoro import append_stage2_ulaw
+
+    if probe_enabled():
+        reset_probe_state_for_call()
 
     transport_type, call_data = await parse_telephony_websocket(websocket)
     if transport_type != "plivo":
@@ -375,12 +404,40 @@ async def run_bot_from_websocket(websocket, body_data: dict | None = None) -> No
         (body_data or {}).get("to"),
     )
 
-    serializer = PlivoFrameSerializer(
+    serializer_kwargs = dict(
         stream_id=stream_id,
         call_id=call_id,
         auth_id=auth_id,
         auth_token=auth_token,
     )
+    if probe_enabled():
+
+        class ProbePlivoFrameSerializer(PlivoFrameSerializer):
+            """Capture exact outbound μ-law payloads (DEBUG_POOR_HINDI_KOKORO=1)."""
+
+            async def serialize(self, frame):  # noqa: ANN001
+                result = await super().serialize(frame)
+                if result and isinstance(frame, AudioRawFrame) and frame.audio:
+                    try:
+                        import base64
+                        import json as _json
+
+                        msg = _json.loads(result)
+                        if msg.get("event") == "playAudio":
+                            media = msg.get("media") or {}
+                            payload_b64 = media.get("payload") or ""
+                            if payload_b64:
+                                append_stage2_ulaw(base64.b64decode(payload_b64))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "debug_poor_hindi_kokoro_stage2_capture_failed err={}",
+                            str(exc)[:200],
+                        )
+                return result
+
+        serializer = ProbePlivoFrameSerializer(**serializer_kwargs)
+    else:
+        serializer = PlivoFrameSerializer(**serializer_kwargs)
 
     transport = FastAPIWebsocketTransport(
         websocket=websocket,

@@ -11,8 +11,8 @@ Score mapping (0–1 confidence):
 - Lexical (lex): BM25_raw / (BM25_raw + MEMORY_FAQ_BM25_NORM_K), default k=2.0.
 - Re-rank: sigmoid(cross-encoder logit).
 
-Gates: overall = max(lex_conf, sem_conf). HIGH accept; [LOW, HIGH) escalate;
-below LOW → miss without leaking near-miss chunks.
+Gates: accept only if lex >= HIGH, or (sem >= HIGH and lex >= LEX_FLOOR), or
+sem >= SEM_ONLY_HIGH. Otherwise [LOW, …) escalates to re-rank; below LOW → miss.
 
 Seed strategy: upsert-by-id from data/faq/schemes.json.
 Set MEMORY_FAQ_REBUILD=1 once to delete+recreate and invalidate FAQ cache.
@@ -43,6 +43,9 @@ VECTOR_SIZE = 384
 DEFAULT_SCORE_THRESHOLD = 0.55
 DEFAULT_GATE_HIGH = 0.55
 DEFAULT_GATE_LOW = 0.35
+# Reject semantic-only "nearest scheme" hits unless lexical support or very strong sem.
+DEFAULT_LEX_FLOOR = 0.18
+DEFAULT_SEM_ONLY_HIGH = 0.78
 DEFAULT_BM25_NORM_K = 2.0
 DEFAULT_RERANK_CAP = 20
 DEFAULT_CACHE_SIM = 0.92
@@ -97,6 +100,34 @@ def faq_gate_low() -> float:
         return max(0.0, min(1.0, v))
     except ValueError:
         return DEFAULT_GATE_LOW
+
+
+def faq_lex_floor() -> float:
+    """Minimum lexical score required alongside a mid-range semantic hit."""
+    return max(0.0, min(1.0, _env_float("MEMORY_FAQ_LEX_FLOOR", DEFAULT_LEX_FLOOR)))
+
+
+def faq_sem_only_high() -> float:
+    """Semantic-only accept bar (no lexical support). Higher than GATE_HIGH."""
+    return max(0.0, min(1.0, _env_float("MEMORY_FAQ_SEM_ONLY_HIGH", DEFAULT_SEM_ONLY_HIGH)))
+
+
+def passes_high_accept(lex_conf: float, sem_conf: float) -> bool:
+    """True when first-stage scores are strong enough to ground a spoken answer.
+
+    ``overall = max(lex, sem) >= GATE_HIGH`` alone is not enough: a mid semantic
+    score with ~0 lexical overlap often picks the nearest unrelated scheme.
+    """
+    high = faq_gate_high()
+    lex_floor = faq_lex_floor()
+    sem_only = faq_sem_only_high()
+    if lex_conf >= high:
+        return True
+    if sem_conf >= sem_only:
+        return True
+    if sem_conf >= high and lex_conf >= lex_floor:
+        return True
+    return False
 
 
 def faq_bm25_norm_k() -> float:
@@ -666,6 +697,36 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
             cached.get("confidence"),
             cached.get("latency_ms"),
         )
+        # #region agent log
+        try:
+            import json as _json, time as _time
+            with open(
+                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
+                "a",
+                encoding="utf-8",
+            ) as _f:
+                _f.write(
+                    _json.dumps(
+                        {
+                            "sessionId": "fe7702",
+                            "hypothesisId": "E",
+                            "location": "memory_faq.py:cache_hit",
+                            "message": "FAQ semantic cache hit",
+                            "data": {
+                                "query": (query or "")[:160],
+                                "doc_id": cached.get("doc_id"),
+                                "confidence": cached.get("confidence"),
+                                "answer_preview": (cached.get("answer") or "")[:120],
+                            },
+                            "timestamp": int(_time.time() * 1000),
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except Exception:
+            pass
+        # #endregion
         return cached
 
     stage_k = max(top_k, faq_rerank_cap())
@@ -704,7 +765,8 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
         )
 
     # High confidence — accept via RRF over first-stage lists.
-    if overall >= high:
+    # Lex floor blocks "nearest scheme" semantic-only false positives.
+    if passes_high_accept(lex_conf, sem_conf):
         best = _rrf_pick(lex_hits, sem_hits)
         if best is None:
             if lex_conf >= sem_conf and lex_hits:
@@ -735,7 +797,83 @@ def search_faq(query: str, *, top_k: int = 10) -> dict[str, Any]:
             sem_ms,
             latency_ms,
         )
+        # #region agent log
+        try:
+            import json as _json, time as _time
+            with open(
+                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
+                "a",
+                encoding="utf-8",
+            ) as _f:
+                _f.write(
+                    _json.dumps(
+                        {
+                            "sessionId": "fe7702",
+                            "runId": "post-fix",
+                            "hypothesisId": "A",
+                            "location": "memory_faq.py:first_stage_ok",
+                            "message": "FAQ accepted first_stage ok",
+                            "data": {
+                                "query": (query or "")[:160],
+                                "doc_id": result.get("doc_id"),
+                                "lex": round(lex_conf, 4),
+                                "sem": round(sem_conf, 4),
+                                "overall": round(overall, 4),
+                                "gate_high": high,
+                                "gate_low": low,
+                                "lex_floor": faq_lex_floor(),
+                                "sem_only_high": faq_sem_only_high(),
+                                "lex_near_zero": lex_conf < 0.05,
+                                "answer_preview": (result.get("answer") or "")[:120],
+                            },
+                            "timestamp": int(_time.time() * 1000),
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except Exception:
+            pass
+        # #endregion
         return result
+
+    # #region agent log
+    if overall >= high:
+        try:
+            import json as _json, time as _time
+            with open(
+                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
+                "a",
+                encoding="utf-8",
+            ) as _f:
+                _f.write(
+                    _json.dumps(
+                        {
+                            "sessionId": "fe7702",
+                            "runId": "post-fix",
+                            "hypothesisId": "A",
+                            "location": "memory_faq.py:lex_floor_block",
+                            "message": "Blocked weak semantic-only first_stage accept",
+                            "data": {
+                                "query": (query or "")[:160],
+                                "lex": round(lex_conf, 4),
+                                "sem": round(sem_conf, 4),
+                                "overall": round(overall, 4),
+                                "lex_floor": faq_lex_floor(),
+                                "sem_only_high": faq_sem_only_high(),
+                                "top_sem_doc": (
+                                    (sem_hits[0].get("doc_id") if sem_hits else None)
+                                ),
+                            },
+                            "timestamp": int(_time.time() * 1000),
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except Exception:
+            pass
+    # #endregion
 
     # Hard miss before re-rank.
     if overall < low:

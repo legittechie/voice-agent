@@ -234,16 +234,20 @@ def build_policy_graph(*, checkpointer: Any | None = None):
                         updates["state_summary"] = prompt
                     else:
                         updates["state_summary"] = (
-                            f"Ask to confirm identity: Am I speaking with {known} again?"
+                            f"Ask in REPLY_LANGUAGE whether you are speaking "
+                            f"with {known} again."
                         )
                 else:
                     updates["state_summary"] = (
-                        f"Ask to confirm identity: Am I speaking with {known} again?"
+                        f"Ask in REPLY_LANGUAGE whether you are speaking "
+                        f"with {known} again."
                     )
             else:
                 updates["identity_status"] = "asked"
                 updates["intent"] = "identify"
-                updates["state_summary"] = "Ask: May I know who I am speaking with?"
+                updates["state_summary"] = (
+                    "Ask in REPLY_LANGUAGE who you are speaking with."
+                )
             return updates
 
         # status == asked: interpret reply
@@ -266,7 +270,9 @@ def build_policy_graph(*, checkpointer: Any | None = None):
         if known and yn == "no":
             updates["identity_status"] = "asked"
             updates["intent"] = "identify"
-            updates["state_summary"] = "Caller said no — ask their name."
+            updates["state_summary"] = (
+                "Caller said no — ask their name in REPLY_LANGUAGE."
+            )
             return updates
 
         if name:
@@ -288,7 +294,9 @@ def build_policy_graph(*, checkpointer: Any | None = None):
         updates["identity_status"] = "asked"
         updates["intent"] = "identify"
         updates["fallback_count"] = int(state.get("fallback_count") or 0) + 1
-        updates["state_summary"] = "Could not parse name — ask again briefly."
+        updates["state_summary"] = (
+            "Could not parse name — ask again briefly in REPLY_LANGUAGE."
+        )
         return updates
 
     def update_slots(state: AgentState) -> AgentState:
@@ -324,8 +332,9 @@ def build_policy_graph(*, checkpointer: Any | None = None):
         if state.get("intent") == "confirm_batch":
             return {"node_path": ["route_intent"]}
 
-        text = (state.get("last_user_text") or "").lower()
-        faq_hints = (
+        text = state.get("last_user_text") or ""
+        text_l = text.lower()
+        faq_hints_latin = (
             "scheme",
             "kisan",
             "ayushman",
@@ -335,16 +344,25 @@ def build_policy_graph(*, checkpointer: Any | None = None):
             "yojana",
             "card",
             "eligible",
+            "eligibility",
+            "income",
+            "benefit",
+            "installment",
+        )
+        # Devanagari + common ASR mangling (स्कीव/स्कीन/इसकीन/अच्टीम for स्कीम).
+        faq_hi_re = re.compile(
+            r"स्की|कीन|अच्टीम|अस्की|योजना|किसान|आयुष्मान|राशन|"
+            r"सरकार|सर्कार|पात्रता|योग्यता|किस्त|लाभ"
         )
         off = ("weather", "cricket", "movie", "song", "joke")
         intent: Intent = "collect"
         must_faq = False
         fb = int(state.get("fallback_count") or 0)
-        if any(h in text for h in faq_hints):
+        if any(h in text_l for h in faq_hints_latin) or bool(faq_hi_re.search(text)):
             intent = "faq"
             must_faq = True
             fb = 0
-        elif any(h in text for h in off):
+        elif any(h in text_l for h in off):
             intent = "off_topic"
             fb += 1
         elif len(text.strip()) < 2:

@@ -143,12 +143,16 @@ def apply_pattern_overlay(
 
 
 def multi_name_prompt(names: list[str]) -> str:
-    """Return a short Hinglish prompt for shared-phone identity disambiguation.
+    """Return a language-agnostic identity ask for shared-phone disambiguation.
 
     Empty / single-name lists return "" so the caller can skip the ask.
+    The spoken line must match the caller's language (LLM), not a fixed script.
     """
     clean = [str(n).strip() for n in (names or []) if str(n).strip()]
     if len(clean) < 2:
         return ""
-    joined = ", ".join(clean[:-1]) + f" ya {clean[-1]}"
-    return f"In mein se kaun bol raha hai — {joined}?"
+    joined = ", ".join(clean[:-1]) + f", or {clean[-1]}"
+    return (
+        "Ask in REPLY_LANGUAGE which of these people is speaking: "
+        f"{joined}."
+    )

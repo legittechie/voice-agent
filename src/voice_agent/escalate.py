@@ -16,9 +16,9 @@ def escalation_speak_line() -> str:
     return (
         os.getenv(
             "ESCALATION_SPEAK_LINE",
-            "Main aapko ab ek vyakti se jod raha hoon. Please hold.",
+            "मैं आपको अब एक व्यक्ति से जोड़ रहा हूँ। Please hold.",
         ).strip()
-        or "Main aapko ab ek vyakti se jod raha hoon. Please hold."
+        or "मैं आपको अब एक व्यक्ति से जोड़ रहा हूँ। Please hold."
     )
 
 

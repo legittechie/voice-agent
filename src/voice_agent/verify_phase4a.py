@@ -70,7 +70,7 @@ def check_kokoro_import() -> CheckResult:
 
 
 def check_voice_picker() -> CheckResult:
-    from voice_agent.tts_kokoro import pick_voice_lang
+    from voice_agent.tts_kokoro import pick_voice_lang, split_script_segments
 
     hi_v, hi_l, r1 = pick_voice_lang(
         "नमस्ते भाई",
@@ -93,6 +93,10 @@ def check_voice_picker() -> CheckResult:
         hi_lang="hi",
         en_lang="en-us",
     )
+    parts = split_script_segments(
+        "पात्र परिवार PM-Kisan पोर्टल पर OTP चेक करें।"
+    )
+    scripts = [p[0] for p in parts]
     ok = (
         hi_v == "hf_alpha"
         and hi_l == "hi"
@@ -100,13 +104,91 @@ def check_voice_picker() -> CheckResult:
         and en_l == "en-us"
         and mix_v == "hf_alpha"
         and mix_l == "hi"
+        and r3 == "mixed_hinglish"
+        and scripts == ["hi", "en", "hi", "en", "hi"]
+        and any("PM-Kisan" in t for s, t in parts if s == "en")
+        and any("OTP" in t for s, t in parts if s == "en")
     )
     return CheckResult(
         id="voice-picker",
-        title="Hinglish voice/lang picker",
+        title="Hinglish voice/lang picker + script split",
         status="pass" if ok else "fail",
-        detail=f"hi={r1} en={r2} mix={r3}",
+        detail=f"hi={r1} en={r2} mix={r3} parts={parts!r}",
     )
+
+
+def check_tts_normalize() -> CheckResult:
+    from voice_agent.tts_kokoro import pick_voice_lang
+    from voice_agent.tts_normalize import leftover_latin_tokens, normalize_tts_text
+
+    latin = (
+        "PM Kisan yojana patra kisaan parivaron ko har char mahine mein "
+        "do hazar rupaye deti hai"
+    )
+    out, reason = normalize_tts_text(latin, reply_language="hi")
+    voice, lang, _ = pick_voice_lang(
+        out,
+        hi_voice="hf_alpha",
+        en_voice="af_heart",
+        hi_lang="hi",
+        en_lang="en-us",
+    )
+    en_out, en_reason = normalize_tts_text(
+        "Please hold the line.", reply_language="en"
+    )
+    hi_nums, _ = normalize_tts_text(
+        "साल में 6000 रुपये, किश्त 2000।", reply_language="hi"
+    )
+    loans, _ = normalize_tts_text(
+        "Income limit check time for PM scheme", reply_language="hi"
+    )
+    tool_only, tool_reason = normalize_tts_text(
+        '<function=lookup_faq>{"query": "pm kisan"}',
+        reply_language="hi",
+    )
+    tool_mixed, tool_mixed_reason = normalize_tts_text(
+        'ठीक है। <function=lookup_faq>{"query": "x"}',
+        reply_language="hi",
+    )
+    ok = (
+        reason == "to_devanagari"
+        and "योजना" in out
+        and "किसान" in out
+        and voice == "hf_alpha"
+        and lang == "hi"
+        and en_reason == "passthrough_latin_english"
+        and "Please" in en_out
+        and "६०००" in hi_nums
+        and "२०००" in hi_nums
+        and "इनकम" in loans
+        and "टाइम" in loans
+        and "पीएम" in loans
+        and "स्कीम" in loans
+        and not leftover_latin_tokens(loans)
+        and tool_reason == "stripped_tool_call"
+        and tool_only == ""
+        and "ठीक है" in tool_mixed
+        and "<function" not in tool_mixed
+        and tool_mixed_reason == "passthrough_devanagari"
+    )
+    return CheckResult(
+        id="tts-normalize",
+        title="Roman Hindi + loanword → Devanagari TTS normalize",
+        status="pass" if ok else "fail",
+        detail=(
+            f"reason={reason} voice={voice} out={out[:50]!r} en={en_reason} "
+            f"loans={loans!r} tool={tool_reason!r}/{tool_mixed!r}"
+        ),
+    )
+
+
+def _lang_stability_checks() -> list[CheckResult]:
+    from voice_agent.verify_language_stability import (
+        check_devanagari_loans,
+        check_language_manager,
+    )
+
+    return [check_language_manager(), check_devanagari_loans()]
 
 
 def check_refuse_xtts() -> CheckResult:
@@ -237,6 +319,8 @@ def run_all() -> list[CheckResult]:
         check_kokoro_config(),
         check_kokoro_import(),
         check_voice_picker(),
+        check_tts_normalize(),
+        *(_lang_stability_checks()),
         check_refuse_xtts(),
         check_bot_health(base),
         *manual_checks(),

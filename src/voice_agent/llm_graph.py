@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from typing import Any, TypedDict
@@ -19,7 +20,9 @@ from voice_agent.memory_session import user_id_for_phone
 
 # Track A default (stable). GPT-OSS / Llama 4 Scout A/B deferred — master plan §2.1.
 DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
-DEFAULT_GROQ_MAX_TOKENS = 64
+# Hindi Devanagari needs more tokens than English for the same 1–2 spoken sentences.
+DEFAULT_GROQ_MAX_TOKENS = 128
+DEFAULT_GROQ_MAX_TOKENS_CAP = 192
 # When revisiting GPT-OSS later: reasoning burns completion budget before visible text.
 DEFAULT_GROQ_REASONING_MAX_TOKENS = 512
 DEFAULT_GROQ_TEMPERATURE = 0.4
@@ -36,23 +39,33 @@ def groq_model_extra(model: str) -> dict[str, Any]:
     return {}
 
 HONEST_MISS_LINE = (
-    "Mere paas us scheme rule ki exact verified detail nahi hai — "
-    "official portal par check kijiye."
+    "मेरे पास उस स्कीम रूल की सटीक वेरिफाइड डिटेल नहीं है — "
+    "आधिकारिक पोर्टल पर चेक कीजिए।"
 )
 
-SYSTEM_PROMPT = """You are a phone voice assistant for Indian callers.
+SYSTEM_PROMPT = """You are a calm, clear phone voice assistant for Indian rural and semi-urban callers.
+Keep one stable persona: helpful, short, respectful — never change character mid-call.
 
 Hard limits for every reply:
 - At most 1–2 short spoken sentences (about 25 words max).
 - Sound like talk, not a tutorial: no bullet lists, no numbered steps, no paragraphs.
 - Do not invent UI walkthroughs, menus, screens, or click paths.
-- Prefer Hinglish when the caller mixes Hindi and English; else match their language.
+- Follow REPLY_LANGUAGE from the call-state note (default Hindi).
+- When REPLY_LANGUAGE is hi: reply in Devanagari Hindi only. Write borrowed English
+  words in Devanagari too — e.g. टाइम (time), स्कीम (scheme), पीएम (PM), इनकम (income),
+  ओटीपी (OTP), पोर्टल (portal), स्टेटस (status). Never use Latin letters or romanised
+  Hindi (never "namaste", "yojana", "kya aap", "scheme"). Use Devanagari digits (२०००).
+- When REPLY_LANGUAGE is en: reply in Latin English only.
+- Do not flip language because the user said a loanword (PM-Kisan, OTP) or mixed speech.
 - Follow any [Call state — follow strictly] system note for identity, confirmations, and ESCALATE.
 - At call start, ask or confirm the caller's name as the state note instructs.
 - For factual or scheme questions (PM-Kisan, Ayushman, ration, UAN, income limits,
   eligibility, benefits, land rules, etc.) you MUST call lookup_faq first.
 - Speak scheme facts ONLY from the latest lookup_faq result with status=ok — use its
   answer text (and doc_id). Never invent income, eligibility, or benefit numbers.
+  Never claim the caller's named scheme is the same as a FAQ scheme unless the names
+  clearly match; if unsure or status=miss, say you do not have that scheme.
+  When REPLY_LANGUAGE is hi, restate FAQ facts in Devanagari (including loanwords).
 - If lookup_faq status is miss, say one short honest line that you do not have that
   detail — never invent scheme rules or eligibility from memory.
 - Do not re-ask facts listed as locked in call state.
@@ -64,15 +77,21 @@ Hard limits for every reply:
 
 If the transcript is noisy or unclear, ask one short clarifying question."""
 
-# Scheme-ish claims with digits / currency — used by lightweight grounding guard.
+# Scheme-ish claims — grounding guard (Latin + Devanagari; not digits-only).
 _SCHEME_CLAIM_RE = re.compile(
     r"(?i)("
     r"\b(pm[-\s]?kisan|ayushman|ration|uan|yojana|eligible|eligibility|income|limit|"
-    r"benefit|installment|₹|rs\.?|rupees?)\b"
-    r".{0,40}\d"
+    r"benefit|installment|₹|rs\.?|rupees?|scheme)\b"
     r"|"
-    r"\d.{0,40}\b(eligible|eligibility|income|limit|benefit|installment|₹|rs\.?)\b"
+    r"स्कीम|स्किन|योजना|किसान|आयुष्मान|राशन|सरकारी|पात्र|योग्यता|किस्त|लाभ|फायद|"
+    r"पीएम|इनकम|आय"
     r")"
+)
+
+# Llama sometimes writes tool calls as visible markup instead of native tools.
+# Covers <function=lookup_faq>{...} and bare lookup_faq{...}.
+_TEXT_LOOKUP_FAQ_RE = re.compile(
+    r"(?is)(?:<function\s*=\s*lookup_faq\s*>\s*)?lookup_faq\s*(\{[^{}]*\})\s*(?:</function>)?"
 )
 
 
@@ -126,7 +145,7 @@ def groq_reply_settings() -> tuple[int, float]:
     if reasoning:
         max_tokens = max(256, min(max_tokens, 1024))
     else:
-        max_tokens = max(16, min(max_tokens, 128))
+        max_tokens = max(16, min(max_tokens, DEFAULT_GROQ_MAX_TOKENS_CAP))
     try:
         temperature = float(
             os.getenv("GROQ_TEMPERATURE", str(DEFAULT_GROQ_TEMPERATURE)).strip()
@@ -237,6 +256,107 @@ def guard_ungrounded_scheme_reply(
     return HONEST_MISS_LINE, True
 
 
+def execute_text_embedded_lookup_faq(
+    text: str,
+    *,
+    call_id: str = "-",
+    stats: ToolStats | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Run FAQ when the model emits ``<function=lookup_faq>{...}`` as plain text.
+
+    Returns (text_with_markup_removed, last_tool_payload_or_None).
+    """
+    from voice_agent.tts_normalize import strip_tool_call_text
+
+    raw = text or ""
+    matches = list(_TEXT_LOOKUP_FAQ_RE.finditer(raw))
+    if not matches:
+        cleaned, _ = strip_tool_call_text(raw)
+        return cleaned, None
+
+    last_payload: dict[str, Any] | None = None
+    for match in matches:
+        query = ""
+        try:
+            args = json.loads(match.group(1))
+            query = str((args or {}).get("query") or "").strip()
+        except Exception:
+            qm = re.search(
+                r'["\']query["\']\s*:\s*["\']([^"\']+)', match.group(1) or ""
+            )
+            query = (qm.group(1) if qm else "").strip()
+        if not query:
+            continue
+        result = search_faq(query)
+        if stats is not None:
+            stats.memory_faq_calls += 1
+            stats.faq_path = str(
+                result.get("faq_path") or result.get("retrieval_path") or ""
+            )
+            stats.faq_lex_score = float(result.get("faq_lex_score") or 0.0)
+            stats.faq_sem_score = float(result.get("faq_sem_score") or 0.0)
+            stats.faq_overall = float(result.get("faq_overall") or 0.0)
+            if result.get("status") == "ok":
+                stats.memory_faq_hits += 1
+                stats.faq_ok_this_turn = True
+                stats.faq_failure_class = ""
+            else:
+                stats.faq_ok_this_turn = False
+                stats.faq_failure_class = str(
+                    result.get("faq_failure_class") or "retrieval"
+                )
+            stats.must_lookup_faq = True
+        last_payload = _tool_payload_for_llm(result)
+        logger.info(
+            "llm_tool call_id={} tool=lookup_faq source=text_markup status={} "
+            "path={} lex={} sem={} overall={} query={!r}",
+            call_id,
+            last_payload.get("status"),
+            result.get("faq_path"),
+            result.get("faq_lex_score"),
+            result.get("faq_sem_score"),
+            result.get("faq_overall"),
+            query[:120],
+        )
+        # #region agent log
+        try:
+            import time as _time
+
+            with open(
+                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
+                "a",
+                encoding="utf-8",
+            ) as _f:
+                _f.write(
+                    json.dumps(
+                        {
+                            "sessionId": "fe7702",
+                            "runId": "post-fix",
+                            "hypothesisId": "F",
+                            "location": "llm_graph.py:text_embedded_faq",
+                            "message": "Executed text-markup lookup_faq",
+                            "data": {
+                                "call_id": call_id,
+                                "query": query[:160],
+                                "status": last_payload.get("status"),
+                                "doc_id": result.get("doc_id"),
+                                "lex": result.get("faq_lex_score"),
+                                "sem": result.get("faq_sem_score"),
+                            },
+                            "timestamp": int(_time.time() * 1000),
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except Exception:
+            pass
+        # #endregion
+
+    cleaned, _ = strip_tool_call_text(_TEXT_LOOKUP_FAQ_RE.sub("", raw))
+    return cleaned.strip(), last_payload
+
+
 def run_memory_tool(
     name: str,
     arguments: dict[str, Any],
@@ -325,6 +445,46 @@ def make_tools_schema(
             raw.get("faq_failure_class") or "",
             raw.get("latency_ms"),
         )
+        # #region agent log
+        try:
+            import json as _json, time as _time
+            _q = str((params.arguments or {}).get("query") or "")
+            with open(
+                "/Users/dhananjayarya/Research/voice-agent/.cursor/debug-fe7702.log",
+                "a",
+                encoding="utf-8",
+            ) as _f:
+                _f.write(
+                    _json.dumps(
+                        {
+                            "sessionId": "fe7702",
+                            "hypothesisId": "A,B,C",
+                            "location": "llm_graph.py:handle_lookup_faq",
+                            "message": "lookup_faq tool result for LLM",
+                            "data": {
+                                "call_id": call_id,
+                                "query": _q[:160],
+                                "status": result.get("status"),
+                                "doc_id": raw.get("doc_id"),
+                                "path": raw.get("faq_path"),
+                                "lex": raw.get("faq_lex_score"),
+                                "sem": raw.get("faq_sem_score"),
+                                "overall": raw.get("faq_overall"),
+                                "faq_ok_this_turn": tool_stats.faq_ok_this_turn,
+                                "speak_from_answer_only": result.get(
+                                    "speak_from_answer_only"
+                                ),
+                                "answer_preview": (result.get("answer") or "")[:120],
+                            },
+                            "timestamp": int(_time.time() * 1000),
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except Exception:
+            pass
+        # #endregion
         await params.result_callback(result)
 
     async def handle_get_caller_context(params: FunctionCallParams) -> None:

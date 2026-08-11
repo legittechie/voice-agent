@@ -35,7 +35,7 @@ DEFAULT_MIN_DURATION_MS = 450
 DEFAULT_MIN_WORDS = 2
 DEFAULT_NOISE_LEXICON = "um,uh,hmm,ah,oh,bye,mm"
 DEFAULT_CHECK_IN = (
-    "Excuse me, are you trying to speak something? Kya aap kuch kehna chahte the?"
+    "Excuse me, are you trying to speak something? क्या आप कुछ कहना चाहते थे?"
 )
 
 _GENUINE_CUES = frozenset(

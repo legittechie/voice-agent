@@ -134,6 +134,83 @@ def require_kokoro_config() -> tuple[str, str, str, str, str]:
     return backend, hi_voice, en_voice, hi_lang, en_lang
 
 
+def _char_script(ch: str) -> str:
+    """Return hi | en | neutral for one character."""
+    o = ord(ch)
+    if 0x0900 <= o <= 0x097F:
+        return "hi"
+    if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+        return "en"
+    return "neutral"
+
+
+def split_script_segments(text: str) -> list[tuple[str, str]]:
+    """Split mixed text into (script, substring) runs for per-voice TTS.
+
+    ``script`` is ``hi`` (Devanagari) or ``en`` (Latin letters). Neutrals
+    (spaces, punctuation, ASCII digits, currency) inherit the nearest letter
+    script so loanwords like ``PM-Kisan`` / ``OTP`` use English voice while
+    surrounding Hindi uses Hindi voice.
+    """
+    s = text or ""
+    if not s.strip():
+        return []
+    raw = [_char_script(ch) for ch in s]
+    n = len(s)
+    resolved: list[str] = []
+    for i, cls in enumerate(raw):
+        if cls != "neutral":
+            resolved.append(cls)
+            continue
+        j = i - 1
+        while j >= 0 and raw[j] == "neutral":
+            j -= 1
+        if j >= 0:
+            resolved.append(raw[j])
+            continue
+        j = i + 1
+        while j < n and raw[j] == "neutral":
+            j += 1
+        resolved.append(raw[j] if j < n else "en")
+
+    segments: list[tuple[str, str]] = []
+    cur = resolved[0]
+    buf = [s[0]]
+    for i in range(1, n):
+        if resolved[i] == cur:
+            buf.append(s[i])
+            continue
+        piece = "".join(buf)
+        if piece.strip():
+            segments.append((cur, piece))
+        elif segments:
+            prev_s, prev_t = segments[-1]
+            segments[-1] = (prev_s, prev_t + piece)
+        else:
+            cur = resolved[i]
+            buf = [*piece, s[i]]
+            continue
+        cur = resolved[i]
+        buf = [s[i]]
+    piece = "".join(buf)
+    if piece.strip():
+        segments.append((cur, piece))
+    elif segments:
+        prev_s, prev_t = segments[-1]
+        segments[-1] = (prev_s, prev_t + piece)
+    return segments
+
+
+def script_split_enabled() -> bool:
+    # Default off: Hindi mode uses full Devanagari + single hi voice.
+    return os.getenv("TTS_SCRIPT_SPLIT", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def pick_voice_lang(
     text: str,
     *,
@@ -142,10 +219,10 @@ def pick_voice_lang(
     hi_lang: str,
     en_lang: str,
 ) -> tuple[str, str, str]:
-    """Pick Kokoro voice/lang for a spoken chunk (Hinglish-aware).
+    """Pick Kokoro voice/lang for a single-script chunk.
 
-    Returns (voice, lang, reason). Prefer Hindi when Devanagari is present or
-    scripts are mixed; English voice for Latin-only clauses.
+    Returns (voice, lang, reason). Mixed Devanagari+Latin is tagged
+    ``mixed_hinglish`` here; ``run_tts`` splits those via ``split_script_segments``.
     """
     dev = len(_DEVANAGARI_RE.findall(text))
     lat = len(_LATIN_RE.findall(text))
@@ -159,7 +236,7 @@ def pick_voice_lang(
 
 
 class HinglishKokoroTTSService(KokoroTTSService):
-    """Kokoro TTS with per-utterance Hindi/English voice switching + logs."""
+    """Kokoro TTS with session reply-language + Devanagari Hindi wire text."""
 
     def __init__(
         self,
@@ -171,6 +248,7 @@ class HinglishKokoroTTSService(KokoroTTSService):
         en_lang: str = DEFAULT_EN_LANG,
         model_path: str | None = None,
         voices_path: str | None = None,
+        reply_language_ref: dict | None = None,
     ):
         super().__init__(
             model_path=model_path,
@@ -185,10 +263,15 @@ class HinglishKokoroTTSService(KokoroTTSService):
         self._en_voice = en_voice
         self._hi_lang = hi_lang
         self._en_lang = en_lang
+        self._reply_language_ref = reply_language_ref if reply_language_ref is not None else {}
         self._utterances = 0
         self._audio_bytes = 0
         self._last_ttfb_ms: float | None = None
         self._utt_started: float | None = None
+
+    def _reply_language(self) -> str:
+        lang = str(self._reply_language_ref.get("lang") or "hi").strip().lower()
+        return "en" if lang.startswith("en") else "hi"
 
     @property
     def tts_stats(self) -> dict:
@@ -197,16 +280,141 @@ class HinglishKokoroTTSService(KokoroTTSService):
             "tts_utterances": self._utterances,
             "tts_audio_bytes": self._audio_bytes,
             "tts_last_ttfb_ms": self._last_ttfb_ms or 0.0,
+            "reply_language": self._reply_language(),
         }
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
-        voice, lang, reason = pick_voice_lang(
-            text,
-            hi_voice=self._hi_voice,
-            en_voice=self._en_voice,
-            hi_lang=self._hi_lang,
-            en_lang=self._en_lang,
+        from voice_agent.tts_normalize import normalize_tts_text_logged
+
+        reply_lang = self._reply_language()
+        text = normalize_tts_text_logged(
+            text, call_id=self._call_id, reply_language=reply_lang
         )
+        if not (text or "").strip():
+            return
+
+        # Hindi mode (default): one continuous hf_alpha/hi utterance — no loanword splits.
+        # Script-split only when explicitly enabled AND reply language is English-mixed path.
+        use_split = (
+            reply_lang == "en"
+            and script_split_enabled()
+            and len(split_script_segments(text)) > 1
+        )
+        if not use_split:
+            if reply_lang == "en" and re.search(r"[A-Za-z]", text):
+                voice, lang = self._en_voice, self._en_lang
+            elif reply_lang == "en" and _DEVANAGARI_RE.search(text):
+                # Normalized to Devanagari (e.g. roman Hindi) — speak with Hindi voice.
+                voice, lang = self._hi_voice, self._hi_lang
+            else:
+                voice, lang = self._hi_voice, self._hi_lang
+            reason = f"reply_{reply_lang}"
+            async for frame in self._run_tts_one(
+                text, context_id, voice=voice, lang=lang, reason=reason
+            ):
+                yield frame
+            return
+
+        segments = split_script_segments(text)
+        if len(segments) <= 1:
+            voice, lang, reason = pick_voice_lang(
+                text,
+                hi_voice=self._hi_voice,
+                en_voice=self._en_voice,
+                hi_lang=self._hi_lang,
+                en_lang=self._en_lang,
+            )
+            async for frame in self._run_tts_one(
+                text, context_id, voice=voice, lang=lang, reason=reason
+            ):
+                yield frame
+            return
+
+        logger.info(
+            "tts_script_split call_id={} parts={} preview={}",
+            self._call_id,
+            [(s, t[:40]) for s, t in segments],
+            text[:120],
+        )
+        self._utt_started = time.monotonic()
+        self._last_ttfb_ms = None
+        _probe_pcm = bytearray()
+        _probe_sr: int | None = None
+        _probe_ch = 1
+        from voice_agent.debug_poor_hindi_kokoro import (
+            matches_fixed_sentence,
+            probe_enabled,
+            write_stage1,
+        )
+
+        _probe_this = probe_enabled() and matches_fixed_sentence(text)
+        last_voice, last_lang = self._hi_voice, self._hi_lang
+        for script, seg in segments:
+            voice = self._hi_voice if script == "hi" else self._en_voice
+            lang = self._hi_lang if script == "hi" else self._en_lang
+            last_voice, last_lang = voice, lang
+            reason = f"split_{script}"
+            self._settings.voice = voice
+            self._settings.language = lang
+            logger.info(
+                "tts_start call_id={} backend=kokoro voice={} lang={} reason={} text={!r}",
+                self._call_id,
+                voice,
+                lang,
+                reason,
+                seg[:160],
+            )
+            async for frame in super().run_tts(seg, context_id):
+                if isinstance(frame, TTSAudioRawFrame) and frame.audio:
+                    if self._utt_started is not None and self._last_ttfb_ms is None:
+                        self._last_ttfb_ms = (
+                            time.monotonic() - self._utt_started
+                        ) * 1000.0
+                        logger.info(
+                            "tts_ttfb call_id={} ttfb_ms={:.0f} voice={} lang={}",
+                            self._call_id,
+                            self._last_ttfb_ms,
+                            voice,
+                            lang,
+                        )
+                    self._audio_bytes += len(frame.audio)
+                    if _probe_this:
+                        _probe_pcm.extend(frame.audio)
+                        _probe_sr = int(
+                            getattr(frame, "sample_rate", 0) or _probe_sr or 0
+                        )
+                        _probe_ch = int(getattr(frame, "num_channels", 1) or 1)
+                yield frame
+        if _probe_this and _probe_pcm and _probe_sr:
+            write_stage1(
+                pcm=bytes(_probe_pcm),
+                sample_rate=_probe_sr,
+                num_channels=_probe_ch,
+                voice=last_voice,
+                lang=last_lang,
+                text=text,
+            )
+        self._utterances += 1
+        logger.info(
+            "tts_done call_id={} utterance={} voice={} lang={} audio_bytes={} "
+            "ttfb_ms={:.0f} reason=script_split",
+            self._call_id,
+            self._utterances,
+            last_voice,
+            last_lang,
+            self._audio_bytes,
+            self._last_ttfb_ms or 0.0,
+        )
+
+    async def _run_tts_one(
+        self,
+        text: str,
+        context_id: str,
+        *,
+        voice: str,
+        lang: str,
+        reason: str,
+    ) -> AsyncGenerator[Frame, None]:
         self._settings.voice = voice
         self._settings.language = lang
         self._utt_started = time.monotonic()
@@ -219,6 +427,18 @@ class HinglishKokoroTTSService(KokoroTTSService):
             reason,
             text[:160],
         )
+        # #region debug_poor_hindi_kokoro stage1
+        _probe_pcm = bytearray()
+        _probe_sr: int | None = None
+        _probe_ch = 1
+        from voice_agent.debug_poor_hindi_kokoro import (  # local import: rare path
+            matches_fixed_sentence,
+            probe_enabled,
+            write_stage1,
+        )
+
+        _probe_this = probe_enabled() and matches_fixed_sentence(text)
+        # #endregion
         async for frame in super().run_tts(text, context_id):
             if isinstance(frame, TTSAudioRawFrame) and frame.audio:
                 if self._utt_started is not None and self._last_ttfb_ms is None:
@@ -231,7 +451,24 @@ class HinglishKokoroTTSService(KokoroTTSService):
                         lang,
                     )
                 self._audio_bytes += len(frame.audio)
+                # #region debug_poor_hindi_kokoro stage1
+                if _probe_this:
+                    _probe_pcm.extend(frame.audio)
+                    _probe_sr = int(getattr(frame, "sample_rate", 0) or _probe_sr or 0)
+                    _probe_ch = int(getattr(frame, "num_channels", 1) or 1)
+                # #endregion
             yield frame
+        # #region debug_poor_hindi_kokoro stage1
+        if _probe_this and _probe_pcm and _probe_sr:
+            write_stage1(
+                pcm=bytes(_probe_pcm),
+                sample_rate=_probe_sr,
+                num_channels=_probe_ch,
+                voice=voice,
+                lang=lang,
+                text=text,
+            )
+        # #endregion
         self._utterances += 1
         logger.info(
             "tts_done call_id={} utterance={} voice={} lang={} audio_bytes={} ttfb_ms={:.0f}",
@@ -244,7 +481,11 @@ class HinglishKokoroTTSService(KokoroTTSService):
         )
 
 
-def build_kokoro_tts(call_id: str) -> HinglishKokoroTTSService:
+def build_kokoro_tts(
+    call_id: str,
+    *,
+    reply_language_ref: dict | None = None,
+) -> HinglishKokoroTTSService:
     """Construct Kokoro TTS from env; models auto-download on first use."""
     backend, hi_voice, en_voice, hi_lang, en_lang = require_kokoro_config()
     model_path = os.getenv("KOKORO_MODEL_PATH", "").strip() or None
@@ -270,4 +511,5 @@ def build_kokoro_tts(call_id: str) -> HinglishKokoroTTSService:
         en_lang=en_lang,
         model_path=model_path,
         voices_path=voices_path,
+        reply_language_ref=reply_language_ref,
     )

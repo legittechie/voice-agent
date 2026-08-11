@@ -138,7 +138,7 @@ def check_barge_in_config() -> CheckResult:
         and int(cfg["min_words"]) >= 1
         and "um" in set(cfg["noise_lexicon"])
         and "Excuse me" in phrase
-        and ("Kya aap" in phrase or "chahte" in phrase.lower())
+        and ("क्या आप" in phrase or "कहना" in phrase)
     )
     return CheckResult(
         id="barge-in-config",

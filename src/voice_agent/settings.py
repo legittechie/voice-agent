@@ -41,12 +41,17 @@ OPTIONAL_DEFAULTS = {
     "WHISPER_CPP_MODEL_PATH": "/Users/dhananjayarya/Whispr/whisper.cpp/models/ggml-medium.bin",
     "LLM_BACKEND": "groq",
     "GROQ_MODEL": "llama-3.1-8b-instant",
-    "GROQ_MAX_TOKENS": "64",
+    "GROQ_MAX_TOKENS": "128",
     "GROQ_REASONING_EFFORT": "low",
     "GROQ_TEMPERATURE": "0.4",
     "TTS_BACKEND": "kokoro",
     "KOKORO_VOICE_HI": "hf_alpha",
     "KOKORO_VOICE_EN": "af_heart",
+    "TTS_NORMALIZE_ROMAN_HI": "1",
+    "TTS_SCRIPT_SPLIT": "0",
+    "LANG_DEFAULT": "hi",
+    "LANG_EN_STREAK": "2",
+    "LANG_HI_STREAK": "1",
     "KOKORO_LANG_HI": "hi",
     "KOKORO_LANG_EN": "en-us",
     # Phase 5 memory
@@ -62,6 +67,8 @@ OPTIONAL_DEFAULTS = {
     "MEMORY_FAQ_SCORE_THRESHOLD": "0.55",
     "MEMORY_FAQ_GATE_HIGH": "0.55",
     "MEMORY_FAQ_GATE_LOW": "0.35",
+    "MEMORY_FAQ_LEX_FLOOR": "0.18",
+    "MEMORY_FAQ_SEM_ONLY_HIGH": "0.78",
     "MEMORY_FAQ_BM25_NORM_K": "2.0",
     "MEMORY_FAQ_RERANK_CAP": "20",
     "MEMORY_FAQ_CACHE_SIM": "0.92",
@@ -73,16 +80,16 @@ OPTIONAL_DEFAULTS = {
     "MEMORY_RETENTION_DAYS_CHURNED": "30",
     "MEMORY_RETENTION_DAYS_NEVER_ONBOARDED": "7",
     "HELPLINE_TRANSFER_NUMBER": "",
-    "ESCALATION_SPEAK_LINE": "Main aapko ab ek vyakti se jod raha hoon. Please hold.",
+    "ESCALATION_SPEAK_LINE": "मैं आपको अब एक व्यक्ति से जोड़ रहा हूँ। Please hold.",
     "ASR_SOFT_TIMEOUT_S": "8",
-    "PROTOTYPE_FILLER_PHRASE": "Ek second, main sun raha hoon.",
+    "PROTOTYPE_FILLER_PHRASE": "एक सेकंड, मैं सुन रहा हूँ।",
     # Barge-in three-way gate (Track A latency addendum)
     "BARGE_IN_MIN_DURATION_MS": "450",
     "BARGE_IN_MIN_WORDS": "2",
     "BARGE_IN_NOISE_LEXICON": "um,uh,hmm,ah,oh,bye,mm",
     "BARGE_IN_CHECK_IN_PHRASE": (
         "Excuse me, are you trying to speak something? "
-        "Kya aap kuch kehna chahte the?"
+        "क्या आप कुछ कहना चाहते थे?"
     ),
 }
 
@@ -113,6 +120,11 @@ _ENV_WRITE_GROUPS: list[list[str]] = [
         "KOKORO_VOICE_EN",
         "KOKORO_LANG_HI",
         "KOKORO_LANG_EN",
+        "TTS_NORMALIZE_ROMAN_HI",
+        "TTS_SCRIPT_SPLIT",
+        "LANG_DEFAULT",
+        "LANG_EN_STREAK",
+        "LANG_HI_STREAK",
     ],
     [
         "MEMORY_BACKEND",
@@ -128,6 +140,8 @@ _ENV_WRITE_GROUPS: list[list[str]] = [
         "MEMORY_FAQ_SCORE_THRESHOLD",
         "MEMORY_FAQ_GATE_HIGH",
         "MEMORY_FAQ_GATE_LOW",
+        "MEMORY_FAQ_LEX_FLOOR",
+        "MEMORY_FAQ_SEM_ONLY_HIGH",
         "MEMORY_FAQ_BM25_NORM_K",
         "MEMORY_FAQ_RERANK_CAP",
         "MEMORY_FAQ_CACHE_SIM",
