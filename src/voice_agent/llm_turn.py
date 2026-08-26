@@ -56,6 +56,20 @@ class LangGraphTurnProcessor(FrameProcessor):
     def language_manager(self) -> LanguageManager:
         return self._lang
 
+    def seed_connect_identity(
+        self,
+        *,
+        known_name: str | None = None,
+        shared: bool = False,
+    ) -> None:
+        """Mark identity as already asked so policy won't re-greet on first turn."""
+        self._state["identity_status"] = "asked"
+        self._state["intent"] = "identify"
+        if known_name:
+            self._state["person_name"] = known_name
+        if shared:
+            self._state["shared_phone"] = True
+
     def _inject_summary(
         self,
         summary: str,

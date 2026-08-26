@@ -81,8 +81,45 @@ def check_devanagari_loans() -> CheckResult:
     )
 
 
+def check_connect_greeting() -> CheckResult:
+    from voice_agent.language_manager import (
+        agent_name,
+        agent_name_hi,
+        connect_greeting_phrase,
+    )
+
+    failures: list[str] = []
+    me = agent_name()
+    me_hi = agent_name_hi()
+    hi = connect_greeting_phrase("hi")
+    if "नमस्ते" not in hi or "नाम" not in hi or me_hi not in hi:
+        failures.append(f"hi open ask unexpected: {hi!r}")
+    if any(ord(c) < 128 and c.isalpha() for c in hi):
+        failures.append(f"hi open ask has Latin letters: {hi!r}")
+    en = connect_greeting_phrase("en")
+    if "Hello" not in en or "name" not in en.lower() or me not in en:
+        failures.append(f"en open ask unexpected: {en!r}")
+    known_hi = connect_greeting_phrase("hi", known_name="राहुल")
+    if "राहुल" not in known_hi or me_hi not in known_hi:
+        failures.append(f"hi known missing name: {known_hi!r}")
+    shared = connect_greeting_phrase("hi", shared_names=["अमित", "राहुल"])
+    if "या" not in shared or "अमित" not in shared or me_hi not in shared:
+        failures.append(f"hi shared unexpected: {shared!r}")
+    ok = not failures
+    return CheckResult(
+        id="connect-greeting",
+        title="On-connect greeting phrases (hi/en)",
+        status="pass" if ok else "fail",
+        detail="; ".join(failures) if failures else f"hi={hi!r}",
+    )
+
+
 def main() -> int:
-    results = [check_language_manager(), check_devanagari_loans()]
+    results = [
+        check_language_manager(),
+        check_devanagari_loans(),
+        check_connect_greeting(),
+    ]
     for r in results:
         print(f"[{r.status}] {r.id}: {r.title} — {r.detail}")
     return 0 if all(r.status == "pass" for r in results) else 1

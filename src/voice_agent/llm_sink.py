@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from collections.abc import Callable
@@ -13,14 +14,17 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
+    TTSSpeakFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from voice_agent.llm_graph import (
     HONEST_MISS_LINE,
     ToolStats,
+    emit_faq_lookup_filler,
     execute_text_embedded_lookup_faq,
     guard_ungrounded_scheme_reply,
+    text_has_lookup_faq,
 )
 from voice_agent.tts_normalize import strip_tool_call_text
 
@@ -107,11 +111,33 @@ class LLMTextSink(FrameProcessor):
             overridden = False
             faq_payload = None
             if self._tool_stats is not None:
-                text, faq_payload = execute_text_embedded_lookup_faq(
-                    text,
-                    call_id=self._call_id,
-                    stats=self._tool_stats,
-                )
+                if text_has_lookup_faq(text):
+                    # Speak once before the blocking text-markup FAQ search.
+                    async def _speak(phrase: str) -> None:
+                        await self.push_frame(
+                            TTSSpeakFrame(text=phrase, append_to_context=False),
+                            direction,
+                        )
+
+                    await emit_faq_lookup_filler(
+                        call_id=self._call_id,
+                        lang=self._tool_stats.reply_language,
+                        stats=self._tool_stats,
+                        speak=_speak,
+                        source="text_markup",
+                    )
+                    text, faq_payload = await asyncio.to_thread(
+                        execute_text_embedded_lookup_faq,
+                        text,
+                        call_id=self._call_id,
+                        stats=self._tool_stats,
+                    )
+                else:
+                    text, faq_payload = execute_text_embedded_lookup_faq(
+                        text,
+                        call_id=self._call_id,
+                        stats=self._tool_stats,
+                    )
                 if faq_payload is not None and faq_payload.get("status") == "miss":
                     text = HONEST_MISS_LINE
                     overridden = True

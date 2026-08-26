@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -17,6 +19,7 @@ from pipecat.services.llm_service import FunctionCallParams
 from voice_agent.memory_faq import search_faq
 from voice_agent.memory_mem0 import get_caller_context
 from voice_agent.memory_session import user_id_for_phone
+from voice_agent.reliability import faq_lookup_filler_phrase
 
 # Track A default (stable). GPT-OSS / Llama 4 Scout A/B deferred — master plan §2.1.
 DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
@@ -43,8 +46,18 @@ HONEST_MISS_LINE = (
     "आधिकारिक पोर्टल पर चेक कीजिए।"
 )
 
-SYSTEM_PROMPT = """You are a calm, clear phone voice assistant for Indian rural and semi-urban callers.
-Keep one stable persona: helpful, short, respectful — never change character mid-call.
+def build_system_prompt() -> str:
+    """Persona system prompt; name comes from AGENT_NAME / AGENT_NAME_HI."""
+    from voice_agent.language_manager import agent_name, agent_name_hi
+
+    name = agent_name()
+    name_hi = agent_name_hi()
+    return f"""You are {name} (Hindi: {name_hi}), a calm, clear female phone voice assistant for Indian rural and semi-urban callers.
+Keep one stable persona as {name}: helpful, short, respectful — never change character mid-call.
+When introducing yourself or when asked who you are, say you are {name} (Hindi: {name_hi}). Use your name when natural; do not force it into every reply.
+Present as female when Hindi grammar needs gender agreement (feminine self-forms:
+कर रही हूँ, देख रही हूँ, सुन रही हूँ — never masculine रहा हूँ). English replies stay
+gender-neutral; do not force she/her unless the caller asks who you are.
 
 Hard limits for every reply:
 - At most 1–2 short spoken sentences (about 25 words max).
@@ -197,6 +210,8 @@ class ToolStats:
         self.faq_ok_this_turn = False
         # From LanguageManager — FAQ pack preference (hi|en)
         self.reply_language = "hi"
+        # Spoken filler while waiting on lookup_faq (once per lookup call)
+        self.faq_filler_emitted = 0
 
     def note_user_turn(self, *, must_lookup_faq: bool, reply_language: str | None = None) -> None:
         self.must_lookup_faq = bool(must_lookup_faq)
@@ -219,6 +234,7 @@ class ToolStats:
             "faq_overall": self.faq_overall,
             "faq_failure_class": self.faq_failure_class,
             "faq_grounding_overrides": self.faq_grounding_overrides,
+            "faq_filler_emitted": self.faq_filler_emitted,
             "reply_language": self.reply_language,
         }
 
@@ -263,6 +279,46 @@ def guard_ungrounded_scheme_reply(
     return HONEST_MISS_LINE, True
 
 
+def text_has_lookup_faq(text: str) -> bool:
+    """True when the model embedded a ``lookup_faq{...}`` call as plain text."""
+    return bool(text and _TEXT_LOOKUP_FAQ_RE.search(text))
+
+
+async def emit_faq_lookup_filler(
+    *,
+    call_id: str = "-",
+    lang: str | None = None,
+    stats: ToolStats | None = None,
+    speak: Callable[[str], Awaitable[None]] | None = None,
+    source: str = "lookup_faq",
+) -> bool:
+    """Speak one short filler before a blocking FAQ search. Returns True if spoken."""
+    if speak is None:
+        return False
+    phrase = faq_lookup_filler_phrase(lang or (stats.reply_language if stats else "hi"))
+    if not phrase:
+        return False
+    try:
+        await speak(phrase)
+        if stats is not None:
+            stats.faq_filler_emitted += 1
+        logger.info(
+            "faq_lookup_filler call_id={} source={} lang={} text={!r}",
+            call_id,
+            source,
+            (lang or (stats.reply_language if stats else "hi")),
+            phrase[:80],
+        )
+        # Yield so TTS can start before the blocking search.
+        await asyncio.sleep(0.05)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "faq_lookup_filler_failed call_id={} err={}", call_id, str(exc)[:200]
+        )
+        return False
+
+
 def execute_text_embedded_lookup_faq(
     text: str,
     *,
@@ -272,6 +328,8 @@ def execute_text_embedded_lookup_faq(
     """Run FAQ when the model emits ``<function=lookup_faq>{...}`` as plain text.
 
     Returns (text_with_markup_removed, last_tool_payload_or_None).
+    Callers that can speak should emit ``emit_faq_lookup_filler`` before this
+    when ``text_has_lookup_faq`` is true.
     """
     from voice_agent.tts_normalize import strip_tool_call_text
 
@@ -383,22 +441,38 @@ def make_tools_schema(
     user_id: str = "",
     stats: ToolStats | None = None,
     user_id_ref: dict | None = None,
+    speak_frame_ref: dict | None = None,
 ) -> ToolsSchema:
-    """Pipecat tool schemas backed by Qdrant FAQ + Mem0."""
+    """Pipecat tool schemas backed by Qdrant FAQ + Mem0.
+
+    ``speak_frame_ref`` may hold ``{"speak": async (text) -> None}`` set by the
+    bot after PipelineWorker exists — used to TTS a filler before FAQ search.
+    """
 
     tool_stats = stats or ToolStats()
     uid_holder = user_id_ref if user_id_ref is not None else {}
     if user_id:
         uid_holder.setdefault("uid", user_id)
+    speak_holder = speak_frame_ref if speak_frame_ref is not None else {}
 
     def _uid() -> str:
         return str(uid_holder.get("uid") or user_id or user_id_for_phone(caller_from))
 
     async def handle_lookup_faq(params: FunctionCallParams) -> None:
+        speak = speak_holder.get("speak")
+        if callable(speak):
+            await emit_faq_lookup_filler(
+                call_id=call_id,
+                lang=tool_stats.reply_language,
+                stats=tool_stats,
+                speak=speak,
+                source="native_tool",
+            )
         # Keep full search metrics in logs; LLM sees stripped payload.
-        raw = search_faq(
-            str((params.arguments or {}).get("query") or ""),
-            preferred_lang=tool_stats.reply_language,
+        # Offload blocking Qdrant/BM25 so filler TTS can progress on the loop.
+        query = str((params.arguments or {}).get("query") or "")
+        raw = await asyncio.to_thread(
+            search_faq, query, preferred_lang=tool_stats.reply_language
         )
         tool_stats.memory_faq_calls += 1
         tool_stats.faq_path = str(raw.get("faq_path") or raw.get("retrieval_path") or "")

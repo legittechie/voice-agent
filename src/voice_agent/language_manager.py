@@ -338,3 +338,69 @@ def reply_language_policy_blurb(lang: ReplyLanguage) -> str:
         "inside Hindi replies. Digits in Devanagari (२०००). "
         "Do not switch to English for loanwords or mixed user speech."
     )
+
+
+# Spoken persona (English + Devanagari). Override via AGENT_NAME / AGENT_NAME_HI.
+_DEFAULT_AGENT_NAME = "Patika"
+_DEFAULT_AGENT_NAME_HI = "पतिका"
+
+
+def agent_name() -> str:
+    """English display name for the voice persona."""
+    return os.getenv("AGENT_NAME", _DEFAULT_AGENT_NAME).strip() or _DEFAULT_AGENT_NAME
+
+
+def agent_name_hi() -> str:
+    """Hindi (Devanagari) display name for the voice persona."""
+    return (
+        os.getenv("AGENT_NAME_HI", _DEFAULT_AGENT_NAME_HI).strip()
+        or _DEFAULT_AGENT_NAME_HI
+    )
+
+
+def _default_greeting_hi() -> str:
+    return f"नमस्ते, मैं {agent_name_hi()} हूँ। आपका नाम क्या है?"
+
+
+def _default_greeting_en() -> str:
+    return f"Hello, I'm {agent_name()}. What's your name?"
+
+
+def connect_greeting_phrase(
+    lang: str,
+    *,
+    known_name: str | None = None,
+    shared_names: list[str] | None = None,
+) -> str:
+    """Spoken open line for call start — greets and asks identity in REPLY_LANGUAGE.
+
+    Aligns with policy identify: open name ask, confirm known primary, or
+    disambiguate shared-phone names. Keep short for voice UX.
+    """
+    is_en = (lang or "hi").strip().lower().startswith("en")
+    names = [str(n).strip() for n in (shared_names or []) if str(n).strip()]
+    known = (known_name or "").strip() or None
+    me = agent_name()
+    me_hi = agent_name_hi()
+
+    if len(names) >= 2:
+        if is_en:
+            joined = ", ".join(names[:-1]) + f", or {names[-1]}"
+            return (
+                f"Hello, I'm {me}. Which of these people is speaking — {joined}?"
+            )
+        joined = ", ".join(names[:-1]) + f", या {names[-1]}"
+        return (
+            f"नमस्ते, मैं {me_hi} हूँ। आप इनमें से कौन बोल रहे हैं — {joined}?"
+        )
+
+    if known:
+        if is_en:
+            return f"Hello, I'm {me}. Am I speaking with {known}?"
+        return f"नमस्ते, मैं {me_hi} हूँ। क्या मैं {known} से बात कर रही हूँ?"
+
+    if is_en:
+        default_en = _default_greeting_en()
+        return os.getenv("GREETING_PHRASE_EN", default_en).strip() or default_en
+    default_hi = _default_greeting_hi()
+    return os.getenv("GREETING_PHRASE_HI", default_hi).strip() or default_hi

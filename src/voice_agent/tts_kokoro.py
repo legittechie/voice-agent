@@ -15,6 +15,8 @@ from pipecat.services.kokoro.tts import KokoroTTSService
 from pipecat.transcriptions.language import Language
 
 DEFAULT_TTS_BACKEND = "kokoro"
+# Female defaults (Kokoro: h/a = Hindi/American, f = female): hf_alpha, af_heart.
+# Male alternatives exist (hm_*, am_*) — do not swap unless product asks.
 DEFAULT_HI_VOICE = "hf_alpha"
 DEFAULT_EN_VOICE = "af_heart"
 DEFAULT_HI_LANG = "hi"

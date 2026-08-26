@@ -21,7 +21,12 @@ def check_reliability_config() -> CheckResult:
     from voice_agent.reliability import reliability_config
 
     cfg = reliability_config()
-    ok = float(cfg["asr_soft_timeout_s"]) >= 1.0 and bool(cfg["filler_phrase"])
+    ok = (
+        float(cfg["asr_soft_timeout_s"]) >= 1.0
+        and bool(cfg["filler_phrase"])
+        and bool(cfg.get("faq_lookup_filler_hi"))
+        and bool(cfg.get("faq_lookup_filler_en"))
+    )
     return CheckResult(
         id="reliability-config",
         title="7a filler/timeout config present",

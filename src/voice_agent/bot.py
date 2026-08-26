@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 import aiohttp
@@ -10,6 +11,7 @@ from loguru import logger
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
+from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -32,9 +34,11 @@ from pipecat.workers.runner import WorkerRunner
 
 from voice_agent.barge_in import AgentActivityProbe, AgentActivityState, BargeInGateProcessor
 from voice_agent.escalate import try_live_transfer
+from voice_agent.identity import list_identities, primary_name
+from voice_agent.language_manager import connect_greeting_phrase
 from voice_agent.llm_graph import (
-    SYSTEM_PROMPT,
     ToolStats,
+    build_system_prompt,
     groq_model_extra,
     groq_reply_settings,
     is_groq_reasoning_model,
@@ -137,15 +141,17 @@ async def run_voice_bot(
     tool_stats = ToolStats()
     user_id_ref: dict = {"uid": user_id}
     reply_language_ref: dict = {"lang": "hi"}
+    speak_frame_ref: dict = {}
     tools = make_tools_schema(
         call_id=call_id,
         caller_from=caller_from,
         user_id=user_id,
         stats=tool_stats,
         user_id_ref=user_id_ref,
+        speak_frame_ref=speak_frame_ref,
     )
     context = LLMContext(
-        messages=[{"role": "system", "content": SYSTEM_PROMPT}],
+        messages=[{"role": "system", "content": build_system_prompt()}],
         tools=tools,
     )
     # Soften early VAD/transcription interrupts — barge-in gate decides hard-stops.
@@ -243,6 +249,15 @@ async def run_voice_bot(
         ),
     )
 
+    async def _speak_frame(text: str) -> None:
+        """Queue immediate TTS (FAQ filler, etc.) without appending to LLM context."""
+        if text:
+            await worker.queue_frame(
+                TTSSpeakFrame(text=text, append_to_context=False)
+            )
+
+    speak_frame_ref["speak"] = _speak_frame
+
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info(
@@ -255,11 +270,52 @@ async def run_voice_bot(
         if probe_enabled():
             # Dumps only — do not force a PM-Kisan (or any) test utterance.
             ensure_run_dir()
-        # Seed REPLY_LANGUAGE before first user turn (default Hindi).
-        graph_turn._inject_summary(  # noqa: SLF001
-            "Call just connected; greet and follow identity state.",
-            reply_language=reply_language_ref.get("lang", "hi"),
+
+        lang = str(reply_language_ref.get("lang") or language_manager.current_language or "hi")
+        known: str | None = None
+        shared_names: list[str] = []
+        try:
+            if caller_from:
+                known = primary_name(caller_from)
+                shared_names = [
+                    str(i.get("name") or "")
+                    for i in list_identities(caller_from)
+                    if i.get("name")
+                ]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "greeting_identity_lookup_failed call_id={} err={}",
+                call_id,
+                str(exc)[:200],
+            )
+
+        phrase = connect_greeting_phrase(
+            lang, known_name=known, shared_names=shared_names
         )
+        shared = len(shared_names) > 1
+        graph_turn.seed_connect_identity(known_name=known, shared=shared)
+        # Opening line already spoken — do not re-greet / re-ask on first LLM turn.
+        graph_turn._inject_summary(  # noqa: SLF001
+            "Opening greeting already spoken asking for identity. "
+            "Do not greet or re-ask name until the caller answers. "
+            "Then confirm or continue per identity rules.",
+            reply_language=lang,
+        )
+
+        async def _speak_greeting() -> None:
+            # Let the telephony stream settle (same pattern as barge-in check-in).
+            await asyncio.sleep(0.25)
+            await worker.queue_frame(
+                TTSSpeakFrame(text=phrase, append_to_context=True)
+            )
+            logger.info(
+                "greeting_spoken call_id={} lang={} text={!r}",
+                call_id,
+                lang,
+                phrase[:120],
+            )
+
+        worker.create_task(_speak_greeting())
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):

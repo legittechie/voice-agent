@@ -29,6 +29,9 @@ SECRET_KEEP_IF_EMPTY = (
 OPTIONAL_DEFAULTS = {
     "ENV": "local",
     "PLIVO_APP_NAME": "voice-agent-phase1",
+    # Spoken persona (+ Pipecat Cloud agent id when ENV=production)
+    "AGENT_NAME": "Patika",
+    "AGENT_NAME_HI": "पतिका",
     "HOST": "0.0.0.0",
     "PORT": "7860",
     "LOGURU_LEVEL": "INFO",
@@ -45,6 +48,7 @@ OPTIONAL_DEFAULTS = {
     "GROQ_REASONING_EFFORT": "low",
     "GROQ_TEMPERATURE": "0.4",
     "TTS_BACKEND": "kokoro",
+    # Kokoro IDs: [lang][f|m]_name — hf_alpha = Hindi female, af_heart = American female
     "KOKORO_VOICE_HI": "hf_alpha",
     "KOKORO_VOICE_EN": "af_heart",
     "TTS_SPEED": "1.25",
@@ -82,9 +86,11 @@ OPTIONAL_DEFAULTS = {
     "MEMORY_RETENTION_DAYS_CHURNED": "30",
     "MEMORY_RETENTION_DAYS_NEVER_ONBOARDED": "7",
     "HELPLINE_TRANSFER_NUMBER": "",
-    "ESCALATION_SPEAK_LINE": "मैं आपको अब एक व्यक्ति से जोड़ रहा हूँ। Please hold.",
+    "ESCALATION_SPEAK_LINE": "मैं आपको अब एक व्यक्ति से जोड़ रही हूँ। Please hold.",
     "ASR_SOFT_TIMEOUT_S": "8",
-    "PROTOTYPE_FILLER_PHRASE": "एक सेकंड, मैं सुन रहा हूँ।",
+    "PROTOTYPE_FILLER_PHRASE": "एक सेकंड, मैं सुन रही हूँ।",
+    "FAQ_LOOKUP_FILLER_PHRASE_HI": "एक सेकंड, मैं दस्तावेज़ देख रही हूँ।",
+    "FAQ_LOOKUP_FILLER_PHRASE_EN": "One second, let me check that.",
     # Barge-in three-way gate (Track A latency addendum)
     "BARGE_IN_MIN_DURATION_MS": "450",
     "BARGE_IN_MIN_WORDS": "2",
@@ -98,7 +104,7 @@ OPTIONAL_DEFAULTS = {
 # Ordered groups for readable .env writes (all OPTIONAL_DEFAULTS keys covered).
 _ENV_WRITE_GROUPS: list[list[str]] = [
     ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "PLIVO_PHONE_NUMBER", "PLIVO_APP_NAME"],
-    ["ENV", "PUBLIC_WS_HOST"],
+    ["ENV", "PUBLIC_WS_HOST", "AGENT_NAME", "AGENT_NAME_HI", "ORGANIZATION_NAME"],
     ["HOST", "PORT", "LOGURU_LEVEL", "PIPECAT_CLOUD_REGION"],
     [
         "ASR_BACKEND",
@@ -159,6 +165,8 @@ _ENV_WRITE_GROUPS: list[list[str]] = [
         "ESCALATION_SPEAK_LINE",
         "ASR_SOFT_TIMEOUT_S",
         "PROTOTYPE_FILLER_PHRASE",
+        "FAQ_LOOKUP_FILLER_PHRASE_HI",
+        "FAQ_LOOKUP_FILLER_PHRASE_EN",
         "BARGE_IN_MIN_DURATION_MS",
         "BARGE_IN_MIN_WORDS",
         "BARGE_IN_NOISE_LEXICON",
