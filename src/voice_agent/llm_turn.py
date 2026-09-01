@@ -1,4 +1,4 @@
-"""Run Stage B policy graph on each finalized user transcript."""
+"""Run Stage B policy graph (and optional JSON flow director) on each user transcript."""
 
 from __future__ import annotations
 
@@ -10,12 +10,14 @@ from pipecat.frames.frames import Frame, TranscriptionFrame
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from voice_agent.agent_instance import flow_engine_enabled
+from voice_agent.flow_runtime import FlowAction, FlowRuntime
 from voice_agent.language_manager import LanguageManager, reply_language_policy_blurb
 from voice_agent.policy_graph import run_policy_turn
 
 
 class LangGraphTurnProcessor(FrameProcessor):
-    """Pass-through: on TranscriptionFrame, run policy graph and inject state_summary."""
+    """Pass-through: on TranscriptionFrame, run policy (+ flow) and inject state_summary."""
 
     def __init__(
         self,
@@ -27,6 +29,7 @@ class LangGraphTurnProcessor(FrameProcessor):
         tool_stats: Any | None = None,
         language_manager: LanguageManager | None = None,
         reply_language_ref: dict | None = None,
+        flow_runtime: FlowRuntime | None = None,
     ):
         super().__init__()
         self._call_id = call_id
@@ -37,6 +40,8 @@ class LangGraphTurnProcessor(FrameProcessor):
         self._lang = language_manager or LanguageManager(call_id=call_id)
         self._reply_language_ref = reply_language_ref if reply_language_ref is not None else {}
         self._reply_language_ref["lang"] = self._lang.current_language
+        self._flow = flow_runtime
+        self._use_flow = bool(flow_runtime) and flow_engine_enabled()
         self._state: dict[str, Any] = {
             "call_id": call_id,
             "caller_from": caller_from,
@@ -47,6 +52,10 @@ class LangGraphTurnProcessor(FrameProcessor):
             "fallback_count": 0,
             "reply_language": self._lang.current_language,
         }
+        if self._flow is not None:
+            self._state["flow_id"] = self._flow.flow_id
+            self._state["kb_id"] = self._flow.kb_id
+            self._state["flow_node"] = self._flow.node_id
 
     @property
     def graph_state(self) -> dict[str, Any]:
@@ -55,6 +64,10 @@ class LangGraphTurnProcessor(FrameProcessor):
     @property
     def language_manager(self) -> LanguageManager:
         return self._lang
+
+    @property
+    def flow_runtime(self) -> FlowRuntime | None:
+        return self._flow
 
     def seed_connect_identity(
         self,
@@ -69,6 +82,16 @@ class LangGraphTurnProcessor(FrameProcessor):
             self._state["person_name"] = known_name
         if shared:
             self._state["shared_phone"] = True
+
+    def seed_flow_on_connect(self) -> FlowAction | None:
+        """Enter flow start and advance past greeting node after TTS opens."""
+        if not self._use_flow or self._flow is None:
+            return None
+        self._flow.on_connect()
+        action = self._flow.advance_after_connect_greeting()
+        self._state["flow_node"] = action.node_id
+        self._inject_flow_action(action, reply_language=self._lang.current_language)
+        return action
 
     def _inject_summary(
         self,
@@ -117,6 +140,23 @@ class LangGraphTurnProcessor(FrameProcessor):
                 exc,
             )
 
+    def _inject_flow_action(self, action: FlowAction, *, reply_language: str = "hi") -> None:
+        kb = self._flow.kb_id if self._flow else ""
+        summary = (
+            f"FLOW node={action.node_id} type={action.node_type}. "
+            f"{action.instruction} "
+            f"kb_id={kb}."
+        )
+        if action.escalate:
+            summary += " ESCALATE: connect to a person."
+        if action.ended:
+            summary += " End the call politely."
+        self._inject_summary(
+            summary,
+            must_lookup_faq=action.must_lookup_faq,
+            reply_language=reply_language,
+        )
+
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, TranscriptionFrame) and frame.text:
@@ -134,17 +174,45 @@ class LangGraphTurnProcessor(FrameProcessor):
                 self._state["lang_action"] = decision.action
                 if self._state.get("user_id"):
                     self._user_id_ref["uid"] = self._state["user_id"]
-                must_faq = bool(self._state.get("must_lookup_faq"))
+
+                faq_status = ""
                 if self._tool_stats is not None:
-                    self._tool_stats.note_user_turn(
+                    faq_status = self._tool_stats.consume_faq_status()
+
+                if self._use_flow and self._flow is not None:
+                    action = self._flow.on_user_turn(
+                        frame.text,
+                        policy_state=self._state,
+                        faq_status=faq_status,
+                    )
+                    self._state["flow_node"] = action.node_id
+                    self._state["flow_id"] = self._flow.flow_id
+                    self._state["kb_id"] = self._flow.kb_id
+                    if action.escalate:
+                        self._state["escalate_requested"] = True
+                    must_faq = bool(action.must_lookup_faq) or bool(
+                        self._state.get("must_lookup_faq")
+                    )
+                    if self._tool_stats is not None:
+                        self._tool_stats.note_user_turn(
+                            must_lookup_faq=must_faq,
+                            reply_language=decision.current_language,
+                        )
+                    self._inject_flow_action(
+                        action, reply_language=decision.current_language
+                    )
+                else:
+                    must_faq = bool(self._state.get("must_lookup_faq"))
+                    if self._tool_stats is not None:
+                        self._tool_stats.note_user_turn(
+                            must_lookup_faq=must_faq,
+                            reply_language=decision.current_language,
+                        )
+                    self._inject_summary(
+                        str(self._state.get("state_summary") or ""),
                         must_lookup_faq=must_faq,
                         reply_language=decision.current_language,
                     )
-                self._inject_summary(
-                    str(self._state.get("state_summary") or ""),
-                    must_lookup_faq=must_faq,
-                    reply_language=decision.current_language,
-                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "langgraph_turn_failed call_id={} err={}",

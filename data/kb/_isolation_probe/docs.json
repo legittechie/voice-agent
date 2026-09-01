@@ -1,0 +1,26 @@
+[
+  {
+    "base_id": "probe-only-alpha",
+    "lang": "en",
+    "title": "Probe alpha",
+    "question": "What is probe alpha unique phrase zxqwv?",
+    "answer": "Probe alpha is a test-only fact for kb isolation.",
+    "keywords": ["probe", "alpha", "zxqwv"]
+  },
+  {
+    "base_id": "probe-only-alpha",
+    "lang": "hi",
+    "title": "प्रोब अल्फा",
+    "question": "प्रोब अल्फा यूनिक फ्रेज zxqwv क्या है?",
+    "answer": "प्रोब अल्फा केवल kb अलगाव परीक्षण के लिए है।",
+    "keywords": ["प्रोब", "अल्फा", "zxqwv"]
+  },
+  {
+    "base_id": "probe-decoy-beta",
+    "lang": "en",
+    "title": "Probe decoy",
+    "question": "What is the decoy beta topic?",
+    "answer": "Decoy beta exists only so BM25 IDF is non-zero in the tiny probe corpus.",
+    "keywords": ["decoy", "beta"]
+  }
+]

@@ -53,6 +53,9 @@ async def lifespan(app: FastAPI):
         # Warm-load ONNX + voices so first dial is not a cold download.
         build_kokoro_tts(call_id="startup")
         require_memory_stack()
+        from voice_agent.agent_instance import apply_agent_instance_env, load_agent_instance
+
+        agent = apply_agent_instance_env(load_agent_instance())
         seeded = seed_faq()
         warm_reranker()
         purged = purge_expired_memories()
@@ -60,7 +63,14 @@ async def lifespan(app: FastAPI):
         from voice_agent.policy_graph import get_policy_graph
 
         get_policy_graph()
-        logger.info("memory_startup_ok faq_seeded={} purged_expired={}", seeded, purged)
+        logger.info(
+            "memory_startup_ok faq_seeded={} purged_expired={} agent={} kb_id={} flow_id={}",
+            seeded,
+            purged,
+            agent.id,
+            agent.kb_id,
+            agent.flow_id,
+        )
     except RuntimeError as exc:
         logger.error("startup_failed: {}", exc)
         raise SystemExit(1) from exc

@@ -21,8 +21,10 @@ MEMORY_FAQ_REBUILD is not required for lexical-only changes.
 Gates: accept only if lex >= HIGH, or (sem >= HIGH and lex >= LEX_FLOOR), or
 sem >= SEM_ONLY_HIGH. Otherwise [LOW, …) escalates to re-rank; below LOW → miss.
 
-Seed strategy: upsert-by-id from data/faq/schemes.en.json + schemes.hi.json
-(paired base_id + lang). Dense default: paraphrase-multilingual-MiniLM-L12-v2.
+Seed strategy: KB Manager indexes packs under ``kb_id`` (default ``schemes_v1``
+from data/faq/schemes.{en,hi}.json via data/kb/schemes_v1/manifest.json).
+Every Qdrant point + BM25 doc is tagged with ``kb_id``; search filters by it.
+Dense default: paraphrase-multilingual-MiniLM-L12-v2.
 Set MEMORY_FAQ_REBUILD=1 once after embedder/corpus changes to delete+recreate
 and invalidate FAQ cache.
 """
@@ -46,6 +48,7 @@ from voice_agent.settings import PROJECT_ROOT
 
 DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 DEFAULT_COLLECTION = "voice_faq"
+DEFAULT_KB_ID = "schemes_v1"
 DEFAULT_FAQ_DIR = PROJECT_ROOT / "data" / "faq"
 DEFAULT_FAQ_EN_PATH = DEFAULT_FAQ_DIR / "schemes.en.json"
 DEFAULT_FAQ_HI_PATH = DEFAULT_FAQ_DIR / "schemes.hi.json"
@@ -74,15 +77,27 @@ _PUNCT_ONLY_RE = re.compile(r"^[\W_]+$", flags=re.UNICODE)
 _client = None
 _embedder = None
 _embedder_model_name: str | None = None
-_bm25 = None
-_bm25_docs: list[dict[str, Any]] = []
-_docs_by_id: dict[str, dict[str, Any]] = {}
+# Per-kb_id BM25 indexes (shared Qdrant collection, payload-filtered dense).
+_bm25_by_kb: dict[str, Any] = {}
+_bm25_docs_by_kb: dict[str, list[dict[str, Any]]] = {}
+_docs_by_kb: dict[str, dict[str, dict[str, Any]]] = {}
 _cross_encoder = None
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="faq")
 _lex_preprocess_ready = False
 _en_stopwords: set[str] = set()
 _hi_stopwords: set[str] = set()
 _en_stemmer = None
+
+
+def resolve_kb_id(kb_id: str | None = None) -> str:
+    raw = (kb_id or "").strip()
+    if raw:
+        return raw
+    return os.getenv("DEFAULT_KB_ID", DEFAULT_KB_ID).strip() or DEFAULT_KB_ID
+
+
+def _docs_map(kb_id: str | None = None) -> dict[str, dict[str, Any]]:
+    return _docs_by_kb.get(resolve_kb_id(kb_id), {})
 
 
 def faq_embed_model() -> str:
@@ -186,8 +201,9 @@ def faq_cache_ttl_s() -> int:
         return DEFAULT_CACHE_TTL_S
 
 
-def _stable_point_id(doc_id: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"voice-faq:{doc_id}"))
+def _stable_point_id(doc_id: str, *, kb_id: str | None = None) -> str:
+    kid = resolve_kb_id(kb_id)
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"voice-faq:{kid}:{doc_id}"))
 
 
 def get_qdrant_client():
@@ -248,20 +264,39 @@ def _ensure_collection(*, rebuild: bool) -> None:
             vectors_config=qm.VectorParams(size=VECTOR_SIZE, distance=qm.Distance.COSINE),
         )
         logger.info("memory_faq_collection_created name={} dim={}", name, VECTOR_SIZE)
+    # Payload index for kb_id filter (idempotent; ignore if already exists).
+    try:
+        client.create_payload_index(
+            collection_name=name,
+            field_name="kb_id",
+            field_schema=qm.PayloadSchemaType.KEYWORD,
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
-def _normalize_pack_row(row: dict[str, Any], *, default_lang: str, source: Path) -> dict[str, Any]:
+def _normalize_pack_row(
+    row: dict[str, Any],
+    *,
+    default_lang: str,
+    source: Path,
+    kb_id: str | None = None,
+    kb_version: str = "1",
+) -> dict[str, Any]:
     base_id = str(row.get("base_id") or row.get("id") or "").strip()
     lang = str(row.get("lang") or default_lang).strip().lower()
     if lang not in ("en", "hi"):
         raise RuntimeError(f"FAQ row bad lang={lang!r} in {source}: {row!r}")
     if not base_id or not row.get("answer"):
         raise RuntimeError(f"FAQ row missing base_id/answer in {source}: {row!r}")
+    kid = resolve_kb_id(kb_id or row.get("kb_id"))
     doc_id = f"{base_id}__{lang}"
     return {
         "id": doc_id,
         "base_id": base_id,
         "lang": lang,
+        "kb_id": kid,
+        "kb_version": str(kb_version or row.get("kb_version") or "1"),
         "title": row.get("title") or "",
         "question": row.get("question") or "",
         "answer": row.get("answer") or "",
@@ -269,41 +304,59 @@ def _normalize_pack_row(row: dict[str, Any], *, default_lang: str, source: Path)
     }
 
 
-def load_faq_docs(path: Path | None = None) -> list[dict[str, Any]]:
-    """Load EN+HI policy packs (or a single explicit path for tests)."""
-    if path is not None:
-        if not path.exists():
-            raise RuntimeError(f"FAQ seed file missing: {path}")
-        data = json.loads(path.read_text(encoding="utf-8"))
+def load_faq_docs_for_kb(
+    kb_id: str,
+    paths: list[Path],
+    *,
+    kb_version: str = "1",
+) -> list[dict[str, Any]]:
+    """Load one or more pack files and tag every doc with ``kb_id``."""
+    kid = resolve_kb_id(kb_id)
+    docs: list[dict[str, Any]] = []
+    for pack_path in paths:
+        if not pack_path.exists():
+            raise RuntimeError(f"FAQ seed file missing: {pack_path}")
+        data = json.loads(pack_path.read_text(encoding="utf-8"))
         if not isinstance(data, list) or not data:
-            raise RuntimeError(f"FAQ seed empty or invalid: {path}")
-        default_lang = "hi" if path.name.endswith(".hi.json") else "en"
-        docs = [_normalize_pack_row(row, default_lang=default_lang, source=path) for row in data]
-    else:
-        packs = [
-            (DEFAULT_FAQ_EN_PATH, "en"),
-            (DEFAULT_FAQ_HI_PATH, "hi"),
-        ]
-        docs = []
-        for pack_path, default_lang in packs:
-            if not pack_path.exists():
-                raise RuntimeError(f"FAQ seed file missing: {pack_path}")
-            data = json.loads(pack_path.read_text(encoding="utf-8"))
-            if not isinstance(data, list) or not data:
-                raise RuntimeError(f"FAQ seed empty or invalid: {pack_path}")
-            docs.extend(
-                _normalize_pack_row(row, default_lang=default_lang, source=pack_path)
-                for row in data
+            raise RuntimeError(f"FAQ seed empty or invalid: {pack_path}")
+        default_lang = "hi" if pack_path.name.endswith(".hi.json") else "en"
+        # Single mixed-lang packs (isolation probe): prefer row.lang.
+        if pack_path.name.endswith(".json") and not (
+            pack_path.name.endswith(".en.json") or pack_path.name.endswith(".hi.json")
+        ):
+            default_lang = "en"
+        docs.extend(
+            _normalize_pack_row(
+                row,
+                default_lang=str(row.get("lang") or default_lang),
+                source=pack_path,
+                kb_id=kid,
+                kb_version=kb_version,
             )
-
+            for row in data
+        )
     by_id: dict[str, dict[str, Any]] = {}
     for doc in docs:
         if doc["id"] in by_id:
-            raise RuntimeError(f"Duplicate FAQ id={doc['id']}")
+            raise RuntimeError(f"Duplicate FAQ id={doc['id']} kb_id={kid}")
         by_id[doc["id"]] = doc
-    global _docs_by_id
-    _docs_by_id = by_id
+    _docs_by_kb[kid] = by_id
     return docs
+
+
+def load_faq_docs(path: Path | None = None) -> list[dict[str, Any]]:
+    """Load EN+HI policy packs (or a single explicit path for tests).
+
+    Docs are tagged with ``DEFAULT_KB_ID`` (schemes_v1) unless overridden.
+    Prefer ``load_faq_docs_for_kb`` / KB Manager for multi-KB.
+    """
+    kid = resolve_kb_id()
+    if path is not None:
+        return load_faq_docs_for_kb(kid, [path])
+    return load_faq_docs_for_kb(
+        kid,
+        [DEFAULT_FAQ_EN_PATH, DEFAULT_FAQ_HI_PATH],
+    )
 
 
 def _doc_lex_text(doc: dict[str, Any]) -> str:
@@ -541,12 +594,12 @@ def _prefer_lang_best(
         return out
 
     if base_id:
-        sibling = _docs_by_id.get(f"{base_id}__{pref}")
-        if sibling is None and not _docs_by_id:
+        sibling = _docs_map(best.get("kb_id")).get(f"{base_id}__{pref}")
+        if sibling is None and not _docs_map(best.get("kb_id")):
             # Ensure packs loaded for sibling lookup
             try:
                 load_faq_docs()
-                sibling = _docs_by_id.get(f"{base_id}__{pref}")
+                sibling = _docs_map(best.get("kb_id")).get(f"{base_id}__{pref}")
             except Exception:
                 sibling = None
         if sibling:
@@ -554,6 +607,7 @@ def _prefer_lang_best(
             out["doc_id"] = sibling["id"]
             out["base_id"] = sibling["base_id"]
             out["lang"] = sibling["lang"]
+            out["kb_id"] = sibling.get("kb_id") or best.get("kb_id") or ""
             out["title"] = sibling.get("title") or ""
             out["question"] = sibling.get("question") or ""
             out["answer"] = sibling.get("answer") or ""
@@ -586,22 +640,35 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return float(dot / (math.sqrt(na) * math.sqrt(nb)))
 
 
-def build_bm25_index(docs: list[dict[str, Any]] | None = None) -> int:
-    """Build in-process BM25 over FAQ corpus. Returns doc count."""
-    global _bm25, _bm25_docs
+def build_bm25_index(
+    docs: list[dict[str, Any]] | None = None,
+    *,
+    kb_id: str | None = None,
+) -> int:
+    """Build in-process BM25 for one kb_id. Returns doc count for that KB."""
     from rank_bm25 import BM25Okapi
 
     ensure_lex_preprocess()
-    _bm25_docs = list(docs if docs is not None else load_faq_docs())
-    corpus = [_lexical_tokens(_doc_lex_text(d)) for d in _bm25_docs]
-    _bm25 = BM25Okapi(corpus)
-    logger.info("memory_faq_bm25_ready docs={}", len(_bm25_docs))
-    return len(_bm25_docs)
+    kid = resolve_kb_id(kb_id)
+    if docs is None:
+        docs = list(_docs_by_kb.get(kid, {}).values()) or load_faq_docs()
+        # load_faq_docs may have used default kb; force kid tagging
+        docs = [d for d in docs if resolve_kb_id(str(d.get("kb_id") or kid)) == kid]
+    else:
+        docs = list(docs)
+    _bm25_docs_by_kb[kid] = docs
+    corpus = [_lexical_tokens(_doc_lex_text(d)) for d in docs]
+    _bm25_by_kb[kid] = BM25Okapi(corpus) if docs else None
+    by_id = {str(d["id"]): d for d in docs}
+    _docs_by_kb[kid] = by_id
+    logger.info("memory_faq_bm25_ready kb_id={} docs={}", kid, len(docs))
+    return len(docs)
 
 
-def _ensure_bm25() -> None:
-    if _bm25 is None or not _bm25_docs:
-        build_bm25_index()
+def _ensure_bm25(kb_id: str | None = None) -> None:
+    kid = resolve_kb_id(kb_id)
+    if _bm25_by_kb.get(kid) is None or not _bm25_docs_by_kb.get(kid):
+        build_bm25_index(kb_id=kid)
 
 
 def warm_reranker() -> None:
@@ -649,12 +716,23 @@ def invalidate_faq_cache() -> int:
         return 0
 
 
-def _cache_lookup(query: str, query_vec: list[float]) -> dict[str, Any] | None:
+def _cache_index_key(kb_id: str) -> str:
+    return f"{CACHE_INDEX_KEY}:{resolve_kb_id(kb_id)}"
+
+
+def _cache_lookup(
+    query: str,
+    query_vec: list[float],
+    *,
+    kb_id: str | None = None,
+) -> dict[str, Any] | None:
+    kid = resolve_kb_id(kb_id)
     try:
         from voice_agent.memory_session import require_redis
 
         client = require_redis()
-        members = list(client.smembers(CACHE_INDEX_KEY) or [])
+        index_key = _cache_index_key(kid)
+        members = list(client.smembers(index_key) or [])
         if not members:
             return None
         threshold = faq_cache_sim()
@@ -663,12 +741,16 @@ def _cache_lookup(query: str, query_vec: list[float]) -> dict[str, Any] | None:
         for key in members:
             raw = client.get(key)
             if not raw:
-                client.srem(CACHE_INDEX_KEY, key)
+                client.srem(index_key, key)
                 continue
             try:
                 entry = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if str(entry.get("kb_id") or "") not in ("", kid):
+                # Empty kb_id = legacy entry; only accept for default kb.
+                if entry.get("kb_id") or kid != DEFAULT_KB_ID:
+                    continue
             embed = entry.get("embed") or []
             if not isinstance(embed, list) or len(embed) != len(query_vec):
                 continue
@@ -682,6 +764,7 @@ def _cache_lookup(query: str, query_vec: list[float]) -> dict[str, Any] | None:
                 "query": query,
                 "answer": best["answer"],
                 "doc_id": best.get("doc_id") or "",
+                "kb_id": kid,
                 "confidence": round(float(best_sim), 4),
                 "source": "cache",
                 "retrieval_path": "cache",
@@ -705,15 +788,17 @@ def _cache_store(
     doc_id: str,
     base_id: str = "",
     lang: str = "",
+    kb_id: str | None = None,
 ) -> None:
+    kid = resolve_kb_id(kb_id)
     try:
         from voice_agent.memory_session import require_redis
 
         client = require_redis()
         digest = hashlib.sha256(
-            (query.strip().lower() + "|" + doc_id).encode("utf-8")
+            (f"{kid}|{query.strip().lower()}|{doc_id}").encode("utf-8")
         ).hexdigest()[:24]
-        key = f"{CACHE_KEY_PREFIX}{digest}"
+        key = f"{CACHE_KEY_PREFIX}{kid}:{digest}"
         payload = {
             "query": query,
             "embed": [float(x) for x in query_vec],
@@ -721,24 +806,39 @@ def _cache_store(
             "doc_id": doc_id,
             "base_id": base_id,
             "lang": lang,
+            "kb_id": kid,
             "ts": time.time(),
         }
         ttl = faq_cache_ttl_s()
         client.set(key, json.dumps(payload), ex=ttl)
-        client.sadd(CACHE_INDEX_KEY, key)
-        client.expire(CACHE_INDEX_KEY, ttl)
+        index_key = _cache_index_key(kid)
+        client.sadd(index_key, key)
+        client.expire(index_key, ttl)
     except Exception as exc:  # noqa: BLE001
         logger.debug("memory_faq_cache_store_skip err={}", exc)
 
 
-def seed_faq(*, path: Path | None = None) -> int:
-    """Upsert FAQ docs by stable id. Returns number of points upserted."""
+def index_kb_docs(
+    kb_id: str,
+    docs: list[dict[str, Any]],
+    *,
+    kb_version: str = "1",
+    rebuild: bool | None = None,
+) -> int:
+    """Upsert docs for one kb_id into shared Qdrant + BM25. Returns point count."""
     from qdrant_client.http import models as qm
 
-    rebuild = os.getenv("MEMORY_FAQ_REBUILD", "0").strip() in ("1", "true", "yes")
+    kid = resolve_kb_id(kb_id)
+    if rebuild is None:
+        rebuild = os.getenv("MEMORY_FAQ_REBUILD", "0").strip() in ("1", "true", "yes")
     require_qdrant()
-    _ensure_collection(rebuild=rebuild)
-    docs = load_faq_docs(path)
+    _ensure_collection(rebuild=bool(rebuild))
+    tagged = []
+    for doc in docs:
+        row = dict(doc)
+        row["kb_id"] = kid
+        row["kb_version"] = str(kb_version or row.get("kb_version") or "1")
+        tagged.append(row)
     texts = [
         " ".join(
             [
@@ -748,19 +848,21 @@ def seed_faq(*, path: Path | None = None) -> int:
                 " ".join(d.get("keywords") or []),
             ]
         ).strip()
-        for d in docs
+        for d in tagged
     ]
     vectors = embed_texts(texts)
     points = []
-    for doc, vec in zip(docs, vectors, strict=True):
+    for doc, vec in zip(tagged, vectors, strict=True):
         points.append(
             qm.PointStruct(
-                id=_stable_point_id(str(doc["id"])),
+                id=_stable_point_id(str(doc["id"]), kb_id=kid),
                 vector=vec,
                 payload={
                     "doc_id": doc["id"],
                     "base_id": doc.get("base_id") or "",
                     "lang": doc.get("lang") or "",
+                    "kb_id": kid,
+                    "kb_version": doc.get("kb_version") or kb_version,
                     "title": doc.get("title") or "",
                     "question": doc.get("question") or "",
                     "answer": doc.get("answer") or "",
@@ -769,38 +871,66 @@ def seed_faq(*, path: Path | None = None) -> int:
             )
         )
     get_qdrant_client().upsert(collection_name=faq_collection(), points=points)
-    build_bm25_index(docs)
+    build_bm25_index(tagged, kb_id=kid)
     if rebuild:
         invalidate_faq_cache()
         logger.info("memory_faq_rebuild done — set MEMORY_FAQ_REBUILD=0 for next starts")
     logger.info(
-        "memory_faq_seeded collection={} count={} embedder=fastembed model={}",
+        "memory_faq_seeded collection={} kb_id={} version={} count={} embedder=fastembed model={}",
         faq_collection(),
+        kid,
+        kb_version,
         len(points),
         faq_embed_model(),
     )
     return len(points)
 
 
-def _bm25_search(query: str, *, top_k: int = 10) -> list[dict[str, Any]]:
-    _ensure_bm25()
-    assert _bm25 is not None
+def seed_faq(*, path: Path | None = None) -> int:
+    """Upsert FAQ docs by stable id. Returns number of points upserted.
+
+    Default path uses KB Manager ``schemes_v1`` (or DEFAULT_KB_ID). Explicit
+    ``path`` still indexes under the default kb_id for tests.
+    """
+    if path is not None:
+        docs = load_faq_docs(path)
+        return index_kb_docs(resolve_kb_id(), docs)
+
+    from voice_agent.kb_manager import ingest_default_kbs
+
+    summary = ingest_default_kbs()
+    return int(summary.get("total") or 0)
+
+
+def _bm25_search(
+    query: str,
+    *,
+    top_k: int = 10,
+    kb_id: str | None = None,
+) -> list[dict[str, Any]]:
+    kid = resolve_kb_id(kb_id)
+    _ensure_bm25(kid)
+    bm25 = _bm25_by_kb.get(kid)
+    docs = _bm25_docs_by_kb.get(kid) or []
+    if bm25 is None or not docs:
+        return []
     tokens = _lexical_tokens(query)
     if not tokens:
         return []
-    scores = _bm25.get_scores(tokens)
+    scores = bm25.get_scores(tokens)
     ranked = sorted(enumerate(scores), key=lambda x: float(x[1]), reverse=True)[:top_k]
     hits: list[dict[str, Any]] = []
     for idx, raw in ranked:
         raw_f = float(raw)
         if raw_f <= 0:
             continue
-        doc = _bm25_docs[idx]
+        doc = docs[idx]
         hits.append(
             {
                 "doc_id": doc["id"],
                 "base_id": doc.get("base_id") or "",
                 "lang": doc.get("lang") or "",
+                "kb_id": kid,
                 "title": doc.get("title") or "",
                 "question": doc.get("question") or "",
                 "answer": doc.get("answer") or "",
@@ -812,10 +942,26 @@ def _bm25_search(query: str, *, top_k: int = 10) -> list[dict[str, Any]]:
     return hits
 
 
-def _dense_search(query_vec: list[float], *, top_k: int = 10) -> list[dict[str, Any]]:
+def _dense_search(
+    query_vec: list[float],
+    *,
+    top_k: int = 10,
+    kb_id: str | None = None,
+) -> list[dict[str, Any]]:
+    from qdrant_client.http import models as qm
+
+    kid = resolve_kb_id(kb_id)
     response = get_qdrant_client().query_points(
         collection_name=faq_collection(),
         query=query_vec,
+        query_filter=qm.Filter(
+            must=[
+                qm.FieldCondition(
+                    key="kb_id",
+                    match=qm.MatchValue(value=kid),
+                )
+            ]
+        ),
         limit=max(1, top_k),
         with_payload=True,
     )
@@ -827,6 +973,7 @@ def _dense_search(query_vec: list[float], *, top_k: int = 10) -> list[dict[str, 
                 "doc_id": payload.get("doc_id"),
                 "base_id": payload.get("base_id") or "",
                 "lang": payload.get("lang") or "",
+                "kb_id": payload.get("kb_id") or kid,
                 "title": payload.get("title") or "",
                 "question": payload.get("question") or "",
                 "answer": payload.get("answer") or "",
@@ -935,6 +1082,7 @@ def _ok_payload(
         "doc_id": best.get("doc_id") or "",
         "base_id": best.get("base_id") or "",
         "lang": best.get("lang") or "",
+        "kb_id": best.get("kb_id") or "",
         "lang_selected": best.get("lang_selected") or "",
         "confidence": round(float(best.get("score") or overall), 4),
         "source": best.get("method") or path,
@@ -997,13 +1145,15 @@ def search_faq(
     *,
     top_k: int = 10,
     preferred_lang: str | None = None,
+    kb_id: str | None = None,
 ) -> dict[str, Any]:
-    """Hybrid FAQ search. Never returns status='stub'. Miss payloads omit weak hits.
+    """Hybrid FAQ search scoped to ``kb_id``. Never returns status='stub'.
 
     ``preferred_lang`` must come from LanguageManager (via ToolStats), not a
     second detector. When set to hi/en, prefer that policy pack / sibling answer.
     """
     started = time.perf_counter()
+    kid = resolve_kb_id(kb_id)
     query = (query or "").strip()
     if not query:
         return _miss_payload(
@@ -1017,7 +1167,7 @@ def search_faq(
         )
 
     require_qdrant()
-    _ensure_bm25()
+    _ensure_bm25(kid)
     high = faq_gate_high()
     low = faq_gate_low()
     if low > high:
@@ -1027,15 +1177,17 @@ def search_faq(
     # Embed once — reused by cache + dense.
     query_vec = embed_texts([query])[0]
 
-    cached = _cache_lookup(query, query_vec)
+    cached = _cache_lookup(query, query_vec, kb_id=kid)
     if cached is not None:
         cached["latency_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        cached["kb_id"] = kid
         if pref and cached.get("status") == "ok":
             best = {
                 "doc_id": cached.get("doc_id") or "",
                 "base_id": cached.get("base_id")
                 or str(cached.get("doc_id") or "").rsplit("__", 1)[0],
                 "lang": cached.get("lang") or "",
+                "kb_id": kid,
                 "title": cached.get("title") or "",
                 "question": cached.get("question") or "",
                 "answer": cached.get("answer") or "",
@@ -1049,7 +1201,8 @@ def search_faq(
                 cached["lang"] = preferred.get("lang") or ""
                 cached["lang_selected"] = preferred.get("lang_selected") or "cache"
         logger.info(
-            "memory_faq_search path=cache status=ok conf={} lang={} latency_ms={}",
+            "memory_faq_search path=cache status=ok kb_id={} conf={} lang={} latency_ms={}",
+            kid,
             cached.get("confidence"),
             cached.get("lang"),
             cached.get("latency_ms"),
@@ -1060,12 +1213,12 @@ def search_faq(
 
     def _lex() -> tuple[list[dict[str, Any]], float]:
         t0 = time.perf_counter()
-        hits = _bm25_search(query, top_k=stage_k)
+        hits = _bm25_search(query, top_k=stage_k, kb_id=kid)
         return hits, (time.perf_counter() - t0) * 1000
 
     def _sem() -> tuple[list[dict[str, Any]], float]:
         t0 = time.perf_counter()
-        hits = _dense_search(query_vec, top_k=stage_k)
+        hits = _dense_search(query_vec, top_k=stage_k, kb_id=kid)
         return hits, (time.perf_counter() - t0) * 1000
 
     fut_lex = _pool.submit(_lex)
@@ -1078,7 +1231,8 @@ def search_faq(
     sem_conf = float(sem_hits[0]["score"]) if sem_hits else 0.0
     overall = max(lex_conf, sem_conf)
 
-    if not _bm25_docs:
+    kb_docs = _bm25_docs_by_kb.get(kid) or []
+    if not kb_docs:
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         return _miss_payload(
             query=query,
@@ -1096,7 +1250,10 @@ def search_faq(
         preferred = _prefer_lang_best(
             best, preferred_lang=pref, candidates=all_candidates
         ) or best
+        preferred = dict(preferred)
+        preferred.setdefault("kb_id", kid)
         result = _ok_payload(query=query, best=preferred, path=path, **payload_kw)
+        result["kb_id"] = kid
         _cache_store(
             query,
             query_vec,
@@ -1104,6 +1261,7 @@ def search_faq(
             doc_id=str(result["doc_id"]),
             base_id=str(result.get("base_id") or ""),
             lang=str(result.get("lang") or ""),
+            kb_id=kid,
         )
         return result
 
@@ -1128,8 +1286,9 @@ def search_faq(
             sem_ms=sem_ms,
         )
         logger.info(
-            "memory_faq_search path=first_stage status=ok lex={:.3f} sem={:.3f} "
+            "memory_faq_search path=first_stage status=ok kb_id={} lex={:.3f} sem={:.3f} "
             "overall={:.3f} doc_id={} lang={} lex_ms={:.0f} sem_ms={:.0f} latency_ms={}",
+            kid,
             lex_conf,
             sem_conf,
             overall,
@@ -1155,9 +1314,11 @@ def search_faq(
             lex_ms=lex_ms,
             sem_ms=sem_ms,
         )
+        result["kb_id"] = kid
         logger.info(
-            "memory_faq_search path=miss status=miss lex={:.3f} sem={:.3f} overall={:.3f} "
+            "memory_faq_search path=miss status=miss kb_id={} lex={:.3f} sem={:.3f} overall={:.3f} "
             "failure=retrieval latency_ms={}",
+            kid,
             lex_conf,
             sem_conf,
             overall,
@@ -1191,8 +1352,9 @@ def search_faq(
         result["faq_overall"] = round(rr_score, 4)
         result["confidence"] = round(rr_score, 4)
         logger.info(
-            "memory_faq_search path=rerank status=ok rr={:.3f} lex={:.3f} sem={:.3f} "
+            "memory_faq_search path=rerank status=ok kb_id={} rr={:.3f} lex={:.3f} sem={:.3f} "
             "lang={} rerank_ms={:.0f} latency_ms={}",
+            kid,
             rr_score,
             lex_conf,
             sem_conf,
@@ -1214,9 +1376,11 @@ def search_faq(
         sem_ms=sem_ms,
         rerank_ms=rerank_ms,
     )
+    result["kb_id"] = kid
     logger.info(
-        "memory_faq_search path=miss status=miss after_rerank rr={:.3f} failure=retrieval "
+        "memory_faq_search path=miss status=miss after_rerank kb_id={} rr={:.3f} failure=retrieval "
         "latency_ms={}",
+        kid,
         rr_score,
         latency_ms,
     )

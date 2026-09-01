@@ -212,6 +212,10 @@ class ToolStats:
         self.reply_language = "hi"
         # Spoken filler while waiting on lookup_faq (once per lookup call)
         self.faq_filler_emitted = 0
+        # Education/awareness instance knowledge base
+        self.kb_id = os.getenv("DEFAULT_KB_ID", "schemes_v1").strip() or "schemes_v1"
+        # Last lookup_faq outcome for flow director (consumed each user turn)
+        self.last_faq_status = ""
 
     def note_user_turn(self, *, must_lookup_faq: bool, reply_language: str | None = None) -> None:
         self.must_lookup_faq = bool(must_lookup_faq)
@@ -220,6 +224,28 @@ class ToolStats:
             lang = str(reply_language).strip().lower()
             if lang in ("hi", "en"):
                 self.reply_language = lang
+
+    def consume_faq_status(self) -> str:
+        """Return and clear last lookup outcome (ok|miss|\"\")."""
+        status = str(self.last_faq_status or "")
+        self.last_faq_status = ""
+        return status
+
+    def record_faq_result(self, result: dict[str, Any]) -> None:
+        self.memory_faq_calls += 1
+        self.faq_path = str(result.get("faq_path") or result.get("retrieval_path") or "")
+        self.faq_lex_score = float(result.get("faq_lex_score") or 0.0)
+        self.faq_sem_score = float(result.get("faq_sem_score") or 0.0)
+        self.faq_overall = float(result.get("faq_overall") or 0.0)
+        if result.get("status") == "ok":
+            self.memory_faq_hits += 1
+            self.faq_ok_this_turn = True
+            self.faq_failure_class = ""
+            self.last_faq_status = "ok"
+        else:
+            self.faq_ok_this_turn = False
+            self.faq_failure_class = str(result.get("faq_failure_class") or "retrieval")
+            self.last_faq_status = "miss"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -236,6 +262,8 @@ class ToolStats:
             "faq_grounding_overrides": self.faq_grounding_overrides,
             "faq_filler_emitted": self.faq_filler_emitted,
             "reply_language": self.reply_language,
+            "kb_id": self.kb_id,
+            "last_faq_status": self.last_faq_status,
         }
 
 
@@ -352,24 +380,13 @@ def execute_text_embedded_lookup_faq(
             query = (qm.group(1) if qm else "").strip()
         if not query:
             continue
-        result = search_faq(query, preferred_lang=(stats.reply_language if stats else None))
+        result = search_faq(
+            query,
+            preferred_lang=(stats.reply_language if stats else None),
+            kb_id=(stats.kb_id if stats else None),
+        )
         if stats is not None:
-            stats.memory_faq_calls += 1
-            stats.faq_path = str(
-                result.get("faq_path") or result.get("retrieval_path") or ""
-            )
-            stats.faq_lex_score = float(result.get("faq_lex_score") or 0.0)
-            stats.faq_sem_score = float(result.get("faq_sem_score") or 0.0)
-            stats.faq_overall = float(result.get("faq_overall") or 0.0)
-            if result.get("status") == "ok":
-                stats.memory_faq_hits += 1
-                stats.faq_ok_this_turn = True
-                stats.faq_failure_class = ""
-            else:
-                stats.faq_ok_this_turn = False
-                stats.faq_failure_class = str(
-                    result.get("faq_failure_class") or "retrieval"
-                )
+            stats.record_faq_result(result)
             stats.must_lookup_faq = True
         last_payload = _tool_payload_for_llm(result)
         logger.info(
@@ -403,19 +420,10 @@ def run_memory_tool(
         result = search_faq(
             str(arguments.get("query") or ""),
             preferred_lang=(stats.reply_language if stats else None),
+            kb_id=(stats.kb_id if stats else None),
         )
         if stats is not None:
-            stats.memory_faq_calls += 1
-            stats.faq_path = str(result.get("faq_path") or result.get("retrieval_path") or "")
-            stats.faq_lex_score = float(result.get("faq_lex_score") or 0.0)
-            stats.faq_sem_score = float(result.get("faq_sem_score") or 0.0)
-            stats.faq_overall = float(result.get("faq_overall") or 0.0)
-            if result.get("status") == "ok":
-                stats.memory_faq_hits += 1
-                stats.faq_ok_this_turn = True
-                stats.faq_failure_class = ""
-            else:
-                stats.faq_failure_class = str(result.get("faq_failure_class") or "retrieval")
+            stats.record_faq_result(result)
         return _tool_payload_for_llm(result)
     if name == "get_caller_context":
         query = str(arguments.get("query") or "caller preferences and prior context")
@@ -442,6 +450,7 @@ def make_tools_schema(
     stats: ToolStats | None = None,
     user_id_ref: dict | None = None,
     speak_frame_ref: dict | None = None,
+    kb_id: str | None = None,
 ) -> ToolsSchema:
     """Pipecat tool schemas backed by Qdrant FAQ + Mem0.
 
@@ -450,6 +459,8 @@ def make_tools_schema(
     """
 
     tool_stats = stats or ToolStats()
+    if kb_id:
+        tool_stats.kb_id = kb_id
     uid_holder = user_id_ref if user_id_ref is not None else {}
     if user_id:
         uid_holder.setdefault("uid", user_id)
@@ -472,25 +483,19 @@ def make_tools_schema(
         # Offload blocking Qdrant/BM25 so filler TTS can progress on the loop.
         query = str((params.arguments or {}).get("query") or "")
         raw = await asyncio.to_thread(
-            search_faq, query, preferred_lang=tool_stats.reply_language
+            search_faq,
+            query,
+            preferred_lang=tool_stats.reply_language,
+            kb_id=tool_stats.kb_id,
         )
-        tool_stats.memory_faq_calls += 1
-        tool_stats.faq_path = str(raw.get("faq_path") or raw.get("retrieval_path") or "")
-        tool_stats.faq_lex_score = float(raw.get("faq_lex_score") or 0.0)
-        tool_stats.faq_sem_score = float(raw.get("faq_sem_score") or 0.0)
-        tool_stats.faq_overall = float(raw.get("faq_overall") or 0.0)
-        if raw.get("status") == "ok":
-            tool_stats.memory_faq_hits += 1
-            tool_stats.faq_ok_this_turn = True
-            tool_stats.faq_failure_class = ""
-        else:
-            tool_stats.faq_failure_class = str(raw.get("faq_failure_class") or "retrieval")
+        tool_stats.record_faq_result(raw)
         result = _tool_payload_for_llm(raw)
         logger.info(
-            "llm_tool call_id={} tool=lookup_faq status={} path={} lex={} sem={} "
+            "llm_tool call_id={} tool=lookup_faq status={} kb_id={} path={} lex={} sem={} "
             "overall={} failure_class={} latency_ms={}",
             call_id,
             result.get("status"),
+            tool_stats.kb_id,
             raw.get("faq_path"),
             raw.get("faq_lex_score"),
             raw.get("faq_sem_score"),

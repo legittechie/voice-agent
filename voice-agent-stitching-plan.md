@@ -44,7 +44,7 @@ Project root: this repository (`/Users/dhananjayarya/Research/voice-agent`).
 | TTS Track A | **Kokoro** local (pipeline validation; Hindi dialect not final) |
 | TTS Track B | **TBD** after §2 exploration (IndicF5 / fine-tuned XTTS / hybrid); Kokoro not Hindi quality target |
 | LLM | **Groq** both tracks — Track A default `llama-3.1-8b-instant`; GPT-OSS / Scout A/B **deferred** (§2.1) |
-| Memory | Qdrant + Mem0 + Redis wired in Track A Phase 5; kept through Track B |
+| Memory | Qdrant + Mem0 + Redis wired in Track A Phase 5; kept through Track B. **Copilot:** shared indexes tagged by `kb_id`; JSON flow director (`FLOW_ENGINE`) |
 
 Switches (same code path): `ASR_BACKEND=whisper_cpp|runpod`, `TTS_BACKEND=kokoro|<chosen>`, `GROQ_MODEL=<id>`.
 
@@ -356,6 +356,7 @@ Live dial: one-word user fragments are effectively ignored. **Keep that for now*
 5. Barge-in anti-thrash — three-way gate live validation — **done** (e85a96c8 + live cough)  
 5b. Hindi FAQ BM25 lexical hygiene (hybrid EN/HI stop preprocess; no iNLTK) — **done 2026-08-12** (`cba0aa4`; §4 Phase 5)  
 5c. Kokoro TTS speaking rate (`TTS_SPEED` / `KOKORO_SPEED`, default 1.25 locked for now) — **done 2026-08-12** (§4 Phase 4a)  
+5d. **Education & Awareness Copilot Framework** — one shared conversation + JSON workflow engine + LanguageManager + hybrid retrieval; **KB Manager** (`kb_id` ingest/index/version); agent instance config (`data/agents/*.json` → `flow_id` + `kb_id`). First instance: Patika schemes (`schemes_v1` / `patika_schemes_v1`). Verify: `voice-agent-verify-flow`, `voice-agent-verify-kb`. Add complexity only if metrics force it.  
 6. **Hindi TTS dialect exploration** ← **next** — IndicF5 / fine-tuned XTTS / Kokoro (§2); keep local whisper.cpp  
 7. Track B TTS wire (8b-shaped) — chosen backend on PSTN  
 8. Latency polish (living) — local stack first  

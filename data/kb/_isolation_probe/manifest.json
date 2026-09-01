@@ -1,0 +1,8 @@
+{
+  "kb_id": "_isolation_probe",
+  "kb_version": "1",
+  "title": "Isolation test KB (not for production speech)",
+  "sources": [
+    "data/kb/_isolation_probe/docs.json"
+  ]
+}

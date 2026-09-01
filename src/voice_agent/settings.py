@@ -32,6 +32,9 @@ OPTIONAL_DEFAULTS = {
     # Spoken persona (+ Pipecat Cloud agent id when ENV=production)
     "AGENT_NAME": "Patika",
     "AGENT_NAME_HI": "पतिका",
+    "AGENT_INSTANCE": "patika_schemes",
+    "FLOW_ENGINE": "1",
+    "DEFAULT_KB_ID": "schemes_v1",
     "HOST": "0.0.0.0",
     "PORT": "7860",
     "LOGURU_LEVEL": "INFO",
@@ -104,7 +107,7 @@ OPTIONAL_DEFAULTS = {
 # Ordered groups for readable .env writes (all OPTIONAL_DEFAULTS keys covered).
 _ENV_WRITE_GROUPS: list[list[str]] = [
     ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "PLIVO_PHONE_NUMBER", "PLIVO_APP_NAME"],
-    ["ENV", "PUBLIC_WS_HOST", "AGENT_NAME", "AGENT_NAME_HI", "ORGANIZATION_NAME"],
+    ["ENV", "PUBLIC_WS_HOST", "AGENT_NAME", "AGENT_NAME_HI", "AGENT_INSTANCE", "ORGANIZATION_NAME", "FLOW_ENGINE", "DEFAULT_KB_ID"],
     ["HOST", "PORT", "LOGURU_LEVEL", "PIPECAT_CLOUD_REGION"],
     [
         "ASR_BACKEND",

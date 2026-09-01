@@ -1,0 +1,10 @@
+{
+  "id": "patika_schemes",
+  "agent_name": "Patika",
+  "agent_name_hi": "पतिका",
+  "flow_id": "patika_schemes_v1",
+  "kb_id": "schemes_v1",
+  "lang_default": "hi",
+  "tts_voice_hi": "hf_alpha",
+  "tts_voice_en": "af_heart"
+}

@@ -37,6 +37,8 @@ voice-agent-verify-lang = "voice_agent.verify_language_stability:main"
 voice-agent-verify-5 = "voice_agent.verify_phase5:main"
 voice-agent-verify-5b = "voice_agent.verify_stage_b:main"
 voice-agent-verify-7a = "voice_agent.verify_phase7a:main"
+voice-agent-verify-flow = "voice_agent.verify_flow:main"
+voice-agent-verify-kb = "voice_agent.verify_kb:main"
 
 [build-system]
 requires = ["setuptools>=61"]

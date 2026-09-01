@@ -33,7 +33,13 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from voice_agent.barge_in import AgentActivityProbe, AgentActivityState, BargeInGateProcessor
+from voice_agent.agent_instance import (
+    apply_agent_instance_env,
+    flow_engine_enabled,
+    load_agent_instance,
+)
 from voice_agent.escalate import try_live_transfer
+from voice_agent.flow_runtime import FlowRuntime
 from voice_agent.identity import list_identities, primary_name
 from voice_agent.language_manager import connect_greeting_phrase
 from voice_agent.llm_graph import (
@@ -142,6 +148,22 @@ async def run_voice_bot(
     user_id_ref: dict = {"uid": user_id}
     reply_language_ref: dict = {"lang": "hi"}
     speak_frame_ref: dict = {}
+    agent = apply_agent_instance_env(load_agent_instance())
+    tool_stats.kb_id = agent.kb_id
+    flow_rt: FlowRuntime | None = None
+    if flow_engine_enabled() and agent.flow_id:
+        try:
+            flow_rt = FlowRuntime.from_flow_id(
+                agent.flow_id, kb_id=agent.kb_id, call_id=call_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "flow_load_failed call_id={} flow_id={} err={}",
+                call_id,
+                agent.flow_id,
+                exc,
+            )
+            raise
     tools = make_tools_schema(
         call_id=call_id,
         caller_from=caller_from,
@@ -149,6 +171,7 @@ async def run_voice_bot(
         stats=tool_stats,
         user_id_ref=user_id_ref,
         speak_frame_ref=speak_frame_ref,
+        kb_id=agent.kb_id,
     )
     context = LLMContext(
         messages=[{"role": "system", "content": build_system_prompt()}],
@@ -179,6 +202,7 @@ async def run_voice_bot(
         tool_stats=tool_stats,
         language_manager=language_manager,
         reply_language_ref=reply_language_ref,
+        flow_runtime=flow_rt,
     )
 
     groq_extra = groq_model_extra(groq_model)
@@ -262,10 +286,14 @@ async def run_voice_bot(
     async def on_client_connected(transport, client):
         logger.info(
             "client_connected call_id={} llm_backend=groq model={} tts_backend=kokoro "
-            "memory_backend=qdrant+mem0 from={}",
+            "memory_backend=qdrant+mem0 from={} agent={} flow_id={} kb_id={} flow_engine={}",
             call_id,
             groq_model,
             caller_from or "-",
+            agent.id,
+            agent.flow_id,
+            agent.kb_id,
+            bool(flow_rt),
         )
         if probe_enabled():
             # Dumps only — do not force a PM-Kisan (or any) test utterance.
@@ -294,13 +322,16 @@ async def run_voice_bot(
         )
         shared = len(shared_names) > 1
         graph_turn.seed_connect_identity(known_name=known, shared=shared)
-        # Opening line already spoken — do not re-greet / re-ask on first LLM turn.
-        graph_turn._inject_summary(  # noqa: SLF001
-            "Opening greeting already spoken asking for identity. "
-            "Do not greet or re-ask name until the caller answers. "
-            "Then confirm or continue per identity rules.",
-            reply_language=lang,
-        )
+        if flow_rt is not None:
+            graph_turn.seed_flow_on_connect()
+        else:
+            # Opening line already spoken — do not re-greet / re-ask on first LLM turn.
+            graph_turn._inject_summary(  # noqa: SLF001
+                "Opening greeting already spoken asking for identity. "
+                "Do not greet or re-ask name until the caller answers. "
+                "Then confirm or continue per identity rules.",
+                reply_language=lang,
+            )
 
         async def _speak_greeting() -> None:
             # Let the telephony stream settle (same pattern as barge-in check-in).

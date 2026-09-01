@@ -1,0 +1,74 @@
+{
+  "id": "patika_schemes_v1",
+  "title": "Patika schemes education / awareness",
+  "start": "start_greet",
+  "nodes": {
+    "start_greet": {
+      "type": "conversation",
+      "instruction": "Opening greeting already spoken. Do not re-greet. Wait for the caller's name reply.",
+      "edges": [
+        { "to": "ask_or_confirm_name", "when": "always" }
+      ]
+    },
+    "ask_or_confirm_name": {
+      "type": "conversation",
+      "instruction": "Confirm or collect the caller's name briefly. Once name is known, move on — do not keep asking.",
+      "edges": [
+        { "to": "offer_help", "when": "condition", "expr": "identity_confirmed" },
+        { "to": "ask_or_confirm_name", "when": "always" }
+      ]
+    },
+    "offer_help": {
+      "type": "conversation",
+      "instruction": "Offer to help with government scheme education questions (PM-Kisan, Ayushman, ration, etc.). Ask what they want to know. Do not invent scheme facts.",
+      "edges": [
+        { "to": "kb_lookup", "when": "llm_intent", "intent": "faq" },
+        { "to": "kb_lookup", "when": "condition", "expr": "domain_question" },
+        { "to": "end_call", "when": "condition", "expr": "caller_done" },
+        { "to": "escalate", "when": "condition", "expr": "escalate" },
+        { "to": "offer_help", "when": "always" }
+      ]
+    },
+    "kb_lookup": {
+      "type": "function",
+      "function": "lookup_faq",
+      "instruction": "Caller asked a domain question. You MUST call lookup_faq with their question before speaking any scheme fact.",
+      "edges": [
+        { "to": "speak_grounded_answer", "when": "condition", "expr": "faq_ok" },
+        { "to": "clarify_or_miss", "when": "condition", "expr": "faq_miss" },
+        { "to": "kb_lookup", "when": "always" }
+      ]
+    },
+    "speak_grounded_answer": {
+      "type": "conversation",
+      "instruction": "Speak ONLY the grounded lookup_faq answer in REPLY_LANGUAGE. Then ask if they have another scheme question.",
+      "edges": [
+        { "to": "kb_lookup", "when": "condition", "expr": "domain_question" },
+        { "to": "kb_lookup", "when": "condition", "expr": "more_questions" },
+        { "to": "end_call", "when": "condition", "expr": "caller_done" },
+        { "to": "offer_help", "when": "always" }
+      ]
+    },
+    "clarify_or_miss": {
+      "type": "conversation",
+      "instruction": "Honest miss: say you do not have that detail in your documents. Offer to try another scheme question or connect to a person.",
+      "edges": [
+        { "to": "escalate", "when": "condition", "expr": "escalate" },
+        { "to": "kb_lookup", "when": "condition", "expr": "domain_question" },
+        { "to": "offer_help", "when": "always" }
+      ]
+    },
+    "escalate": {
+      "type": "conversation",
+      "escalate": true,
+      "instruction": "Tell the caller you are connecting them to a person. Keep it short.",
+      "edges": [
+        { "to": "end_call", "when": "always" }
+      ]
+    },
+    "end_call": {
+      "type": "end",
+      "instruction": "Thank the caller briefly and end. No new scheme facts."
+    }
+  }
+}
