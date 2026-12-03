@@ -1,4 +1,4 @@
-"""Log TranscriptionFrame text for Phase 2a observability."""
+"""Log TranscriptionFrame text for Phase 2a observability (+ WebRTC pane)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from loguru import logger
 
 from pipecat.frames.frames import Frame, TranscriptionFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+from voice_agent.session_transcript import append_transcript
 
 
 class TranscriptLogger(FrameProcessor):
@@ -23,4 +25,5 @@ class TranscriptLogger(FrameProcessor):
                 self._call_id,
                 frame.text,
             )
+            append_transcript(self._call_id, "user", frame.text)
         await self.push_frame(frame, direction)

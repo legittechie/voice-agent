@@ -1,0 +1,120 @@
+I want to see which language and which script does the agent use when it speaks about the numbers. For example, any rupees, any dollars, when it speaks 2000, when it speaks 5000, which language and script does it use?
+
+
+
+
+
+
+
+Here’s the MVP plan. Continuously discover new jobs. Apply hard filters first. Then use LinkedIn scores as your fit score. Let users choose their application aggressiveness. Trigger review only for real uncertainties or missing info. Final routing is apply, review, or skip. Later, you can swap in your own fit scoring model, add a true fit confidence metric, and learn from user behavior. But the architecture stays the same. That’s a clean, practical MVP that actually solves your main problem.
+
+
+
+MVP plan, first, hard constraints. So work authorization, location, and any immovable user deal breakers. If those fail, it’s ‘leave’. Second, fit score. For MVP, use LinkedIn’s match score. Don’t over-interpret it. Third, application effort. Easy apply can be automatic if it passes constraints and fit. Complex applications, send to review. Fourth, review triggers. Missing salary, unclear relocation, or custom questions. Fifth, the user’s aggressiveness setting adjusts thresholds. Later, stage two, add draft answer generation for simple questions, and get user approval before submitting. Keep the system explainable at every step, so decisions make sense to the user.
+
+
+
+
+AI, MCP, A2A, LangGraph, LangChain, GenAI, Generative AI, Orchestration, AI Product, LLM, Vector Databases, Vector Stores, RAG, Embeddings, Retrieval, Async Systems, Pinecode, Weaviate, Qdrant
+
+
+
+
+
+Experts Senior Physicians & Surgeons 
+India · 9 minutes ago · 0 applicants
+Promoted by hirer · No response insights available yet
+
+
+Remote
+
+Contract
+
+Continue
+
+Saved
+Saved Experts Senior Physicians & Surgeons  at Turing
+You last modified this application 1 second ago.
+Experts Senior Physicians & Surgeons
+Turing · India (Remote)
+
+Continue
+
+Saved
+Saved Experts Senior Physicians & Surgeons  at Turing
+Show more options
+Your profile is missing required qualifications
+
+
+Show match details
+
+
+BETA
+
+Is this information helpful?
+
+
+
+People you can reach out to
+
+
+
+Niraj and others in your network
+
+Show all
+About the job
+About Turing 
+
+Turing is one of the world’s fastest-growing AI companies, accelerating the advancement and deployment of powerful AI systems.
+
+
+Turing helps customers in two ways: Working with the world’s leading AI labs to advance frontier model capabilities in thinking, reasoning, coding, agentic behavior, multimodality, multilinguality, STEM, and frontier knowledge; and leveraging that work to build real-world AI systems that solve mission-critical priorities for companies.
+
+
+Role Overview
+
+We are seeking Senior Physician & Surgeon Experts to generate, evaluate, and refine high-difficulty tasks for frontier AI initiatives. In this role, experts will build technically accurate, practical tasks that test advanced AI model capabilities in complex diagnostic reasoning, multi-system treatment planning, medical guideline interpretation, and clinical risk management.
+
+
+Requirements
+
+Professional Experience: ~8–15 years of post-residency clinical practice across inpatient, outpatient, or surgical settings. Must have actively practiced within the last 3 years to ensure clinical currency.
+Credentials: MD, DO, or regionally equivalent medical qualification, with active or recent specialty board certification.
+Core Competencies: Deep expertise in complex diagnostic reasoning, differential diagnosis formulation, evidence-based treatment planning, advanced medical guideline interpretation, and patient safety management.
+Deliverable History: Proven track record of producing high-level medical deliverables, such as comprehensive clinical management plans, complex diagnostic workups, surgical consultation notes, treatment protocol revisions, and clinical case studies.
+Exceptional Analytical Thinking: Ability to synthesize complex patient histories, lab results, imaging reports, and clinical symptoms to evaluate competing diagnostic hypotheses and treatment pathways.
+Attention to Detail: Meticulous approach to reviewing high-difficulty medical scenarios, ensuring 100% technical precision, clinical accuracy, patient safety, and adherence to established medical standards.
+Communication: Superior written communication skills for creating nuanced clinical scenarios, detailed evaluation rubrics, professional medical assessments, and gold-standard solutions.
+Leadership & Independence: Ability to own day-to-day quality, calibrate peer outputs, and operate independently in a fast-paced environment.
+
+
+Responsibilities
+
+In this role, you will be part of a specialized functional pod responsible for creating high-quality training and evaluation data for AI models. Your day-to-day responsibilities will include:
+
+
+Producing expert-level tasks and gold-standard solutions in nursing care, clinical assessment, and care coordination that meet the pod's quality bar.
+Authoring realistic clinical scenarios involving nursing assessments, triage decisions, care planning, patient education, and interdisciplinary handoffs.
+Applying rubric standards and grading frameworks set by the Functional SME (Expert) Lead.
+Working under senior review to incorporate calibration feedback, refine outputs, and iterate on task designs.
+Verifying that all created clinical scenarios, patient charts, and nursing interventions are accurate, practical, and compliant with current clinical guidelines.
+Ensuring consistent alignment with project guidelines, quality benchmarks, and milestone deadlines.
+
+
+Education & Experience
+
+Bachelor's degree or equivalent practical experience in any field.
+Experience in AI evaluation, data annotation, content review, quality assurance, or a related analytical role is preferred but not required.
+
+
+Offer Details:
+
+Commitments Required: at least 4 hours per day and upto 40 hours per week with 4 hours of overlap with PST.
+Engagement type: Contractor
+Engagement Length: 9 weeks
+
+
+Evaluation Process -
+
+Shortlisted candidates will be sent a Job Interest Form.
+Final selected candidates will be contacted with the next steps and onboarding requirements.

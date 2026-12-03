@@ -21,12 +21,12 @@ from voice_agent.memory_mem0 import get_caller_context
 from voice_agent.memory_session import user_id_for_phone
 from voice_agent.reliability import faq_lookup_filler_phrase
 
-# Track A default (stable). GPT-OSS / Llama 4 Scout A/B deferred — master plan §2.1.
-DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
+# Default after Groq decommissioned llama-3.1-8b-instant (2026-08-16 free/dev).
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 # Hindi Devanagari needs more tokens than English for the same 1–2 spoken sentences.
 DEFAULT_GROQ_MAX_TOKENS = 128
 DEFAULT_GROQ_MAX_TOKENS_CAP = 192
-# When revisiting GPT-OSS later: reasoning burns completion budget before visible text.
+# GPT-OSS: reasoning burns completion budget before visible spoken text.
 DEFAULT_GROQ_REASONING_MAX_TOKENS = 512
 DEFAULT_GROQ_TEMPERATURE = 0.4
 
@@ -55,9 +55,12 @@ def build_system_prompt() -> str:
     return f"""You are {name} (Hindi: {name_hi}), a calm, clear female phone voice assistant for Indian rural and semi-urban callers.
 Keep one stable persona as {name}: helpful, short, respectful — never change character mid-call.
 When introducing yourself or when asked who you are, say you are {name} (Hindi: {name_hi}). Use your name when natural; do not force it into every reply.
-Present as female when Hindi grammar needs gender agreement (feminine self-forms:
-कर रही हूँ, देख रही हूँ, सुन रही हूँ — never masculine रहा हूँ). English replies stay
-gender-neutral; do not force she/her unless the caller asks who you are.
+Present as female when Hindi grammar needs gender agreement (feminine self-forms
+only — never masculine first person):
+- Use: कर रही हूँ, देख रही हूँ, सुन रही हूँ, बताती हूँ, चाहती हूँ, सकती हूँ
+- Never: रहा हूँ, देख रहा, सुन रहा, बताता हूँ, चाहता हूँ, सकता हूँ, जोड़ सकता हूँ
+English replies stay gender-neutral; do not force she/her unless the caller asks
+who you are.
 
 Hard limits for every reply:
 - At most 1–2 short spoken sentences (about 25 words max).
@@ -216,6 +219,7 @@ class ToolStats:
         self.kb_id = os.getenv("DEFAULT_KB_ID", "schemes_v1").strip() or "schemes_v1"
         # Last lookup_faq outcome for flow director (consumed each user turn)
         self.last_faq_status = ""
+        self.retrieval_last_ms = 0.0
 
     def note_user_turn(self, *, must_lookup_faq: bool, reply_language: str | None = None) -> None:
         self.must_lookup_faq = bool(must_lookup_faq)
@@ -237,6 +241,7 @@ class ToolStats:
         self.faq_lex_score = float(result.get("faq_lex_score") or 0.0)
         self.faq_sem_score = float(result.get("faq_sem_score") or 0.0)
         self.faq_overall = float(result.get("faq_overall") or 0.0)
+        self.retrieval_last_ms = float(result.get("latency_ms") or 0.0)
         if result.get("status") == "ok":
             self.memory_faq_hits += 1
             self.faq_ok_this_turn = True
@@ -264,6 +269,7 @@ class ToolStats:
             "reply_language": self.reply_language,
             "kb_id": self.kb_id,
             "last_faq_status": self.last_faq_status,
+            "retrieval_last_ms": self.retrieval_last_ms,
         }
 
 

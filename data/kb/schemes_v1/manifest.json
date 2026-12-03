@@ -1,9 +1,9 @@
 {
   "kb_id": "schemes_v1",
-  "kb_version": "1",
+  "kb_version": "2",
   "title": "Government schemes education (Patika first instance)",
   "sources": [
-    "data/faq/schemes.en.json",
-    "data/faq/schemes.hi.json"
-  ]
+    "upload_0989554af413.en.json"
+  ],
+  "description": "Tenant documents for patika_schemes"
 }

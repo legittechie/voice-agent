@@ -264,15 +264,16 @@ def _ensure_collection(*, rebuild: bool) -> None:
             vectors_config=qm.VectorParams(size=VECTOR_SIZE, distance=qm.Distance.COSINE),
         )
         logger.info("memory_faq_collection_created name={} dim={}", name, VECTOR_SIZE)
-    # Payload index for kb_id filter (idempotent; ignore if already exists).
-    try:
-        client.create_payload_index(
-            collection_name=name,
-            field_name="kb_id",
-            field_schema=qm.PayloadSchemaType.KEYWORD,
-        )
-    except Exception:  # noqa: BLE001
-        pass
+    # Payload index for kb_id / tenant_id filter (idempotent; ignore if already exists).
+    for field_name in ("kb_id", "tenant_id"):
+        try:
+            client.create_payload_index(
+                collection_name=name,
+                field_name=field_name,
+                field_schema=qm.PayloadSchemaType.KEYWORD,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _normalize_pack_row(
@@ -296,6 +297,8 @@ def _normalize_pack_row(
         "base_id": base_id,
         "lang": lang,
         "kb_id": kid,
+        # Track D: tenant retrieval scope aliases kb_id until tenants share KBs.
+        "tenant_id": str(row.get("tenant_id") or kid),
         "kb_version": str(kb_version or row.get("kb_version") or "1"),
         "title": row.get("title") or "",
         "question": row.get("question") or "",
@@ -317,8 +320,11 @@ def load_faq_docs_for_kb(
         if not pack_path.exists():
             raise RuntimeError(f"FAQ seed file missing: {pack_path}")
         data = json.loads(pack_path.read_text(encoding="utf-8"))
-        if not isinstance(data, list) or not data:
+        if not isinstance(data, list):
             raise RuntimeError(f"FAQ seed empty or invalid: {pack_path}")
+        if not data:
+            # Empty upload-cleared KBs use empty.en.json = [].
+            continue
         default_lang = "hi" if pack_path.name.endswith(".hi.json") else "en"
         # Single mixed-lang packs (isolation probe): prefer row.lang.
         if pack_path.name.endswith(".json") and not (
@@ -824,8 +830,13 @@ def index_kb_docs(
     *,
     kb_version: str = "1",
     rebuild: bool | None = None,
+    replace: bool = False,
 ) -> int:
-    """Upsert docs for one kb_id into shared Qdrant + BM25. Returns point count."""
+    """Upsert docs for one kb_id into shared Qdrant + BM25. Returns point count.
+
+    When ``replace=True``, delete existing points for this kb_id first so removed
+    sources (e.g. default schemes packs) cannot leak into retrieval.
+    """
     from qdrant_client.http import models as qm
 
     kid = resolve_kb_id(kb_id)
@@ -833,10 +844,13 @@ def index_kb_docs(
         rebuild = os.getenv("MEMORY_FAQ_REBUILD", "0").strip() in ("1", "true", "yes")
     require_qdrant()
     _ensure_collection(rebuild=bool(rebuild))
+    if replace and not rebuild:
+        purge_kb_index(kid)
     tagged = []
     for doc in docs:
         row = dict(doc)
         row["kb_id"] = kid
+        row["tenant_id"] = str(row.get("tenant_id") or kid)
         row["kb_version"] = str(kb_version or row.get("kb_version") or "1")
         tagged.append(row)
     texts = [
@@ -850,7 +864,7 @@ def index_kb_docs(
         ).strip()
         for d in tagged
     ]
-    vectors = embed_texts(texts)
+    vectors = embed_texts(texts) if tagged else []
     points = []
     for doc, vec in zip(tagged, vectors, strict=True):
         points.append(
@@ -862,6 +876,7 @@ def index_kb_docs(
                     "base_id": doc.get("base_id") or "",
                     "lang": doc.get("lang") or "",
                     "kb_id": kid,
+                    "tenant_id": doc.get("tenant_id") or kid,
                     "kb_version": doc.get("kb_version") or kb_version,
                     "title": doc.get("title") or "",
                     "question": doc.get("question") or "",
@@ -870,10 +885,12 @@ def index_kb_docs(
                 },
             )
         )
-    get_qdrant_client().upsert(collection_name=faq_collection(), points=points)
+    if points:
+        get_qdrant_client().upsert(collection_name=faq_collection(), points=points)
     build_bm25_index(tagged, kb_id=kid)
-    if rebuild:
+    if rebuild or replace:
         invalidate_faq_cache()
+    if rebuild:
         logger.info("memory_faq_rebuild done — set MEMORY_FAQ_REBUILD=0 for next starts")
     logger.info(
         "memory_faq_seeded collection={} kb_id={} version={} count={} embedder=fastembed model={}",
@@ -884,6 +901,44 @@ def index_kb_docs(
         faq_embed_model(),
     )
     return len(points)
+
+
+def purge_kb_index(kb_id: str) -> int:
+    """Remove all Qdrant points + in-process BM25 docs for one kb_id."""
+    from qdrant_client.http import models as qm
+
+    kid = resolve_kb_id(kb_id)
+    deleted = 0
+    try:
+        require_qdrant()
+        client = get_qdrant_client()
+        # Prefer filter delete; fall back silently if collection missing.
+        client.delete(
+            collection_name=faq_collection(),
+            points_selector=qm.FilterSelector(
+                filter=qm.Filter(
+                    must=[
+                        qm.FieldCondition(
+                            key="kb_id",
+                            match=qm.MatchValue(value=kid),
+                        )
+                    ]
+                )
+            ),
+        )
+        deleted = 1
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("memory_faq_purge_kb_failed kb_id={} err={}", kid, exc)
+    _bm25_by_kb.pop(kid, None)
+    _bm25_docs_by_kb.pop(kid, None)
+    _docs_by_kb.pop(kid, None)
+    try:
+        invalidate_faq_cache()
+    except Exception:  # noqa: BLE001
+        pass
+    logger.info("memory_faq_purged kb_id={}", kid)
+    return deleted
+
 
 
 def seed_faq(*, path: Path | None = None) -> int:

@@ -43,6 +43,7 @@ class CallMetrics:
     tts_utterances: int = 0
     tts_audio_bytes: int = 0
     tts_last_ttfb_ms: float = 0.0
+    retrieval_last_ms: float = 0.0
     memory_backend: str = ""
     memory_faq_calls: int = 0
     memory_caller_calls: int = 0
@@ -139,6 +140,7 @@ class CallMetrics:
         self.faq_overall = float(stats.get("faq_overall") or 0.0)
         self.faq_failure_class = str(stats.get("faq_failure_class") or "")
         self.faq_grounding_overrides = int(stats.get("faq_grounding_overrides") or 0)
+        self.retrieval_last_ms = float(stats.get("retrieval_last_ms") or 0.0)
 
     def merge_barge_in(self, stats: dict[str, Any]) -> None:
         self.barge_in_noise = int(stats.get("barge_in_noise") or 0)
@@ -151,6 +153,7 @@ class CallMetrics:
             "call_summary call_id={} elapsed_ms={:.0f} segments={} "
             "total_speech_ms={:.0f} frames_in={} frames_out={} "
             "ASR_BACKEND={} asr_segments={} asr_latency_ms={:.0f} "
+            "retrieval_ms={:.0f} "
             "LLM_BACKEND={} llm_model={} llm_replies={} llm_ttft_ms={:.0f} "
             "langgraph_turns={} TTS_BACKEND={} tts_utterances={} "
             "tts_ttfb_ms={:.0f} tts_audio_bytes={} MEMORY_BACKEND={} "
@@ -168,6 +171,7 @@ class CallMetrics:
             self.asr_backend or "-",
             self.asr_segments,
             self.asr_latency_avg_ms,
+            self.retrieval_last_ms,
             self.llm_backend or "-",
             self.llm_model or "-",
             self.llm_replies,

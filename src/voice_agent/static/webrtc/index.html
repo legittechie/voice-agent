@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voice Agent — WebRTC</title>
+  <link rel="stylesheet" href="/webrtc/assets/app.css" />
+</head>
+<body>
+  <main>
+    <h1>Voice Agent</h1>
+    <p class="sub">Join your tenant room · <a href="/admin/">Admin</a></p>
+    <label>
+      User id
+      <input id="user_id" type="text" value="patika_user" autocomplete="username" />
+    </label>
+    <button id="login" type="button">Dev login</button>
+    <label>
+      Tenant
+      <select id="tenant" disabled>
+        <option value="">— login first —</option>
+      </select>
+    </label>
+    <details>
+      <summary>Break-glass (WEBRTC_JOIN_SECRET)</summary>
+      <label>
+        Join secret
+        <input id="secret" type="password" autocomplete="off" placeholder="optional" />
+      </label>
+    </details>
+    <div class="row">
+      <button id="join" type="button">Join</button>
+      <button id="leave" type="button" disabled>Leave</button>
+      <button id="mute" type="button" disabled>Mute</button>
+    </div>
+    <p id="status">idle</p>
+    <h2>Transcript</h2>
+    <pre id="transcript"></pre>
+  </main>
+  <audio id="remote-audio" autoplay playsinline></audio>
+  <script src="/webrtc/assets/app.js"></script>
+</body>
+</html>

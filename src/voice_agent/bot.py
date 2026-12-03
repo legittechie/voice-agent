@@ -42,6 +42,7 @@ from voice_agent.escalate import try_live_transfer
 from voice_agent.flow_runtime import FlowRuntime
 from voice_agent.identity import list_identities, primary_name
 from voice_agent.language_manager import connect_greeting_phrase
+from voice_agent.latency_baseline import log_stage_latencies, maybe_append_baseline
 from voice_agent.llm_graph import (
     ToolStats,
     build_system_prompt,
@@ -61,8 +62,10 @@ from voice_agent.memory_mem0 import (
 from voice_agent.memory_session import append_turn, bind_call, get_turns, user_id_for_phone
 from voice_agent.metrics import VADMetricsProcessor
 from voice_agent.session_capture import SessionTurnCapture
+from voice_agent.session_transcript import append_transcript, clear_transcript
 from voice_agent.stt_whisper_cpp import WhisperCppSTTService, require_whisper_cpp_config
 from voice_agent.transcript_log import TranscriptLogger
+from voice_agent.transport_config import SessionMetadata, plivo_enabled, resolve_audio_config
 from voice_agent.tts_kokoro import build_kokoro_tts, require_kokoro_config
 from voice_agent.debug_poor_hindi_kokoro import (
     ensure_run_dir,
@@ -70,7 +73,6 @@ from voice_agent.debug_poor_hindi_kokoro import (
     probe_enabled,
     reset_probe_state_for_call,
 )
-
 load_dotenv(override=True)
 
 
@@ -109,25 +111,57 @@ async def ensure_whisper_cpp_healthy() -> str:
     return base_url
 
 
+async def start_session(
+    transport: BaseTransport,
+    meta: SessionMetadata,
+    *,
+    handle_sigint: bool = False,
+) -> None:
+    """Transport-agnostic agent session (Track C). Adapters build ``transport`` + ``meta``."""
+    await run_voice_bot(
+        transport,
+        call_id=meta.session_id,
+        handle_sigint=handle_sigint,
+        caller_from=meta.caller_from,
+        session_meta=meta,
+    )
+
+
 async def run_voice_bot(
     transport: BaseTransport,
     call_id: str,
     handle_sigint: bool,
     *,
     caller_from: str = "",
+    session_meta: SessionMetadata | None = None,
 ) -> None:
     await ensure_whisper_cpp_healthy()
     groq_key, groq_model = require_groq_config()
     max_tokens, temperature = groq_reply_settings()
     require_kokoro_config()
 
-    user_id = user_id_for_phone(caller_from)
+    audio = (session_meta.resolved_audio() if session_meta else resolve_audio_config())
+    transport_name = audio.transport
+    in_sr = audio.in_sample_rate
+    out_sr = audio.out_sample_rate
+    logger.info(
+        "session_audio call_id={} transport={} in_sr={} out_sr={}",
+        call_id,
+        transport_name,
+        in_sr,
+        out_sr,
+    )
+
+    user_id = (
+        (session_meta.user_id if session_meta and session_meta.user_id else "")
+        or user_id_for_phone(caller_from)
+    )
     if caller_from:
         bind_call(caller_from, call_id)
 
     vad = VADProcessor(
         vad_analyzer=SileroVADAnalyzer(
-            sample_rate=8000,
+            sample_rate=in_sr,
             params=VADParams(
                 confidence=0.7,
                 start_secs=0.2,
@@ -149,18 +183,43 @@ async def run_voice_bot(
     reply_language_ref: dict = {"lang": "hi"}
     speak_frame_ref: dict = {}
     agent = apply_agent_instance_env(load_agent_instance())
-    tool_stats.kb_id = agent.kb_id
+    # Session-bound kb_id (Track D token) wins over process agent default.
+    session_kb = (session_meta.kb_id if session_meta and session_meta.kb_id else "") or agent.kb_id
+    session_agent_id = (
+        (session_meta.agent_id if session_meta and session_meta.agent_id else "") or agent.id
+    )
+    tool_stats.kb_id = session_kb
+    # Prefer tenant agent config from DB when present.
+    flow_id = agent.flow_id
+    if session_meta and session_meta.tenant_id:
+        try:
+            from voice_agent.auth import load_tenant_bind
+
+            bind = load_tenant_bind(session_meta.tenant_id)
+            flow_id = str(bind.get("flow_id") or flow_id)
+            session_kb = str(bind.get("kb_id") or session_kb)
+            tool_stats.kb_id = session_kb
+            if bind.get("agent_name"):
+                os.environ["AGENT_NAME"] = str(bind["agent_name"])
+            if bind.get("agent_name_hi"):
+                os.environ["AGENT_NAME_HI"] = str(bind["agent_name_hi"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "tenant_bind_fallback tenant_id={} err={}",
+                session_meta.tenant_id,
+                exc,
+            )
     flow_rt: FlowRuntime | None = None
-    if flow_engine_enabled() and agent.flow_id:
+    if flow_engine_enabled() and flow_id:
         try:
             flow_rt = FlowRuntime.from_flow_id(
-                agent.flow_id, kb_id=agent.kb_id, call_id=call_id
+                flow_id, kb_id=session_kb, call_id=call_id
             )
         except Exception as exc:  # noqa: BLE001
             logger.error(
                 "flow_load_failed call_id={} flow_id={} err={}",
                 call_id,
-                agent.flow_id,
+                flow_id,
                 exc,
             )
             raise
@@ -171,7 +230,7 @@ async def run_voice_bot(
         stats=tool_stats,
         user_id_ref=user_id_ref,
         speak_frame_ref=speak_frame_ref,
-        kb_id=agent.kb_id,
+        kb_id=session_kb,
     )
     context = LLMContext(
         messages=[{"role": "system", "content": build_system_prompt()}],
@@ -234,6 +293,8 @@ async def run_voice_bot(
     )
 
     def on_assistant_reply(text: str) -> None:
+        if text:
+            append_transcript(call_id, "assistant", text)
         if caller_from and text:
             append_turn(caller_from, "assistant", text)
 
@@ -267,8 +328,8 @@ async def run_voice_bot(
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(
-            audio_in_sample_rate=8000,
-            audio_out_sample_rate=8000,
+            audio_in_sample_rate=in_sr,
+            audio_out_sample_rate=out_sr,
             enable_metrics=True,
         ),
     )
@@ -285,15 +346,20 @@ async def run_voice_bot(
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info(
-            "client_connected call_id={} llm_backend=groq model={} tts_backend=kokoro "
-            "memory_backend=qdrant+mem0 from={} agent={} flow_id={} kb_id={} flow_engine={}",
+            "client_connected call_id={} transport={} llm_backend=groq model={} "
+            "tts_backend=kokoro memory_backend=qdrant+mem0 from={} agent={} "
+            "flow_id={} kb_id={} tenant_id={} flow_engine={} in_sr={} out_sr={}",
             call_id,
+            transport_name,
             groq_model,
             caller_from or "-",
-            agent.id,
-            agent.flow_id,
-            agent.kb_id,
+            session_agent_id,
+            flow_id,
+            session_kb,
+            (session_meta.tenant_id if session_meta else "") or "-",
             bool(flow_rt),
+            in_sr,
+            out_sr,
         )
         if probe_enabled():
             # Dumps only — do not force a PM-Kisan (or any) test utterance.
@@ -352,7 +418,7 @@ async def run_voice_bot(
     async def on_client_disconnected(transport, client):
         logger.info("client_disconnected call_id={}", call_id)
         if probe_enabled():
-            finalize_stage2(sample_rate=8000)
+            finalize_stage2(sample_rate=out_sr)
         await stt.cleanup()
 
         hangup_write_errors = 0
@@ -421,6 +487,20 @@ async def run_voice_bot(
             state.get("escalate_requested"),
         )
         vad_logger.call_stats.summary()
+        log_stage_latencies(
+            call_id=call_id,
+            call_stats=vad_logger.call_stats,
+            retrieval_ms=float(getattr(vad_logger.call_stats, "retrieval_last_ms", 0.0) or 0.0),
+        )
+        maybe_append_baseline(
+            call_id=call_id,
+            transport=transport_name,
+            in_sample_rate=in_sr,
+            out_sample_rate=out_sr,
+            call_stats=vad_logger.call_stats,
+            narrowband=(in_sr <= 8000),
+        )
+        clear_transcript(call_id)
         await worker.cancel()
 
     runner = WorkerRunner(handle_sigint=handle_sigint)
@@ -429,7 +509,8 @@ async def run_voice_bot(
 
 
 async def bot(runner_args: RunnerArguments) -> None:
-    require_plivo_credentials()
+    if plivo_enabled():
+        require_plivo_credentials()
     require_groq_config()
     require_kokoro_config()
     await ensure_whisper_cpp_healthy()
@@ -450,15 +531,17 @@ async def bot(runner_args: RunnerArguments) -> None:
         call_id = body.get("call_id") or body.get("CallUUID") or call_id
         caller_from = str(body.get("from") or body.get("From") or "")
 
-    await run_voice_bot(
-        transport,
-        call_id=str(call_id),
-        handle_sigint=runner_args.handle_sigint,
+    meta = SessionMetadata(
+        session_id=str(call_id),
+        transport="plivo",
         caller_from=caller_from,
+        audio=resolve_audio_config(transport="plivo"),
     )
+    await start_session(transport, meta, handle_sigint=runner_args.handle_sigint)
 
 
 async def run_bot_from_websocket(websocket, body_data: dict | None = None) -> None:
+    """Plivo Media Streaming adapter → ``start_session``."""
     require_plivo_credentials()
     require_groq_config()
     require_kokoro_config()
@@ -538,9 +621,61 @@ async def run_bot_from_websocket(websocket, body_data: dict | None = None) -> No
         ),
     )
 
-    await run_voice_bot(
-        transport,
-        call_id=str(call_id),
-        handle_sigint=False,
+    agent = apply_agent_instance_env(load_agent_instance())
+    meta = SessionMetadata(
+        session_id=str(call_id),
+        transport="plivo",
+        kb_id=agent.kb_id,
+        agent_id=agent.id,
         caller_from=caller_from,
+        audio=resolve_audio_config(transport="plivo"),
     )
+    await start_session(transport, meta, handle_sigint=False)
+
+
+async def run_bot_from_webrtc(webrtc_connection, body_data: dict | None = None) -> None:
+    """SmallWebRTC adapter → ``start_session``."""
+    require_groq_config()
+    require_kokoro_config()
+
+    from pipecat.transports.base_transport import TransportParams
+    from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+
+    body = body_data or {}
+    session_id = str(
+        body.get("session_id") or body.get("call_id") or webrtc_connection.pc_id or "webrtc"
+    )
+    agent = apply_agent_instance_env(load_agent_instance())
+    # Prefer token-bound scope (Track D); never invent another tenant mid-session.
+    kb_id = str(body.get("kb_id") or agent.kb_id or "")
+    tenant_id = str(body.get("tenant_id") or "") or agent.id
+    audio = resolve_audio_config(transport="webrtc")
+    meta = SessionMetadata(
+        session_id=session_id,
+        transport="webrtc",
+        kb_id=kb_id,
+        agent_id=str(body.get("agent_id") or agent.id),
+        tenant_id=tenant_id,
+        user_id=str(body.get("user_id") or ""),
+        caller_from=str(body.get("from") or body.get("user_id") or ""),
+        audio=audio,
+    )
+    logger.info(
+        "webrtc_session_start session_id={} tenant_id={} kb_id={} agent_id={} in_sr={} out_sr={}",
+        meta.session_id,
+        meta.tenant_id,
+        meta.kb_id,
+        meta.agent_id,
+        audio.in_sample_rate,
+        audio.out_sample_rate,
+    )
+    transport = SmallWebRTCTransport(
+        webrtc_connection=webrtc_connection,
+        params=TransportParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            audio_in_sample_rate=audio.in_sample_rate,
+            audio_out_sample_rate=audio.out_sample_rate,
+        ),
+    )
+    await start_session(transport, meta, handle_sigint=False)

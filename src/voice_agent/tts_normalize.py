@@ -643,7 +643,19 @@ def normalize_tts_text_logged(
     call_id: str = "-",
     reply_language: str = "hi",
 ) -> str:
+    from voice_agent.gender_hi import enforce_female_self_hi
+
     out, reason = normalize_tts_text(text, reply_language=reply_language)
+    if (reply_language or "hi").strip().lower() != "en":
+        fixed = enforce_female_self_hi(out)
+        if fixed != out:
+            logger.info(
+                "tts_gender_hi call_id={} in={!r} out={!r}",
+                call_id,
+                (out or "")[:120],
+                (fixed or "")[:120],
+            )
+            out = fixed
     left = leftover_latin_tokens(out) if (reply_language or "hi") != "en" else []
     if reason in ("to_devanagari", "stripped_tool_call") or left:
         logger.info(

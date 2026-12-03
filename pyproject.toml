@@ -5,7 +5,7 @@ description = "Plivo ↔ Pipecat voice agent (Track A: whisper.cpp + Groq + Koko
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "pipecat-ai[websocket,silero,runner,groq,kokoro]>=1.4.0",
+  "pipecat-ai[websocket,silero,runner,groq,kokoro,webrtc]>=1.4.0",
   "python-dotenv>=1.0.0",
   "fastapi>=0.115.0",
   "uvicorn[standard]>=0.32.0",
@@ -23,6 +23,12 @@ dependencies = [
   "nltk>=3.8",
   "indic-nlp-library>=0.92",
   "langgraph-checkpoint-sqlite>=2.0.0",
+  "sqlalchemy>=2.0.0",
+  "psycopg[binary]>=3.1.0",
+  "PyJWT[crypto]>=2.8.0",
+  "boto3>=1.34.0",
+  "pypdf>=5.0.0",
+  "python-multipart>=0.0.9",
 ]
 
 [project.scripts]
@@ -39,6 +45,7 @@ voice-agent-verify-5b = "voice_agent.verify_stage_b:main"
 voice-agent-verify-7a = "voice_agent.verify_phase7a:main"
 voice-agent-verify-flow = "voice_agent.verify_flow:main"
 voice-agent-verify-kb = "voice_agent.verify_kb:main"
+voice-agent-verify-tenants = "voice_agent.verify_tenants:main"
 
 [build-system]
 requires = ["setuptools>=61"]
@@ -46,6 +53,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+voice_agent = ["static/webrtc/*", "static/admin/*"]
 
 [dependency-groups]
 dev = [

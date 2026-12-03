@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voice Agent Admin</title>
+  <link rel="stylesheet" href="/admin/assets/app.css" />
+</head>
+<body>
+  <main>
+    <h1>Tenant Admin</h1>
+    <p class="sub">Upload documents, manage users, configure the agent for your tenant.</p>
+
+    <section class="card">
+      <h2>Login</h2>
+      <label>
+        User id
+        <input id="user_id" type="text" value="patika_admin" autocomplete="username" />
+      </label>
+      <button id="login" type="button">Dev login</button>
+      <p id="login-status">not signed in</p>
+    </section>
+
+    <section class="card" id="tenant-panel" hidden>
+      <h2>Tenant</h2>
+      <label>
+        Active tenant
+        <select id="tenant"></select>
+      </label>
+      <div class="row">
+        <input id="new_tenant_id" type="text" placeholder="new_tenant_id" />
+        <input id="new_tenant_name" type="text" placeholder="Display name" />
+        <button id="create_tenant" type="button">Create tenant</button>
+      </div>
+    </section>
+
+    <section class="card" id="docs-panel" hidden>
+      <h2>Documents</h2>
+      <input id="file" type="file" accept=".txt,.md,.pdf,.json,text/plain,application/pdf,application/json" />
+      <button id="upload" type="button">Upload &amp; index</button>
+      <ul id="doc-list"></ul>
+    </section>
+
+    <section class="card" id="agent-panel" hidden>
+      <h2>Agent</h2>
+      <label>
+        Display name
+        <input id="agent_name" type="text" />
+      </label>
+      <label>
+        System instructions
+        <textarea id="system_instructions" rows="4"></textarea>
+      </label>
+      <button id="save_agent" type="button">Save agent</button>
+    </section>
+
+    <section class="card" id="members-panel" hidden>
+      <h2>Members</h2>
+      <div class="row">
+        <input id="member_user" type="text" placeholder="user_id" />
+        <select id="member_role">
+          <option value="tenant_user">tenant_user</option>
+          <option value="tenant_admin">tenant_admin</option>
+        </select>
+        <button id="add_member" type="button">Add / update</button>
+      </div>
+      <ul id="member-list"></ul>
+      <p class="hint">Uploading a document replaces the default schemes pack for this tenant. Users at <a href="/webrtc/">/webrtc/</a> only see this tenant’s docs.</p>
+    </section>
+  </main>
+  <script src="/admin/assets/app.js"></script>
+</body>
+</html>

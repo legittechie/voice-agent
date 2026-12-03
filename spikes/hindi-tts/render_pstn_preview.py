@@ -26,7 +26,7 @@ SPIKE_DIR = Path(__file__).resolve().parent
 SCORECARD = SPIKE_DIR / "scorecard.json"
 OUT_ROOT = SPIKE_DIR / "out"
 PSTN_DIR = OUT_ROOT / "pstn_8k"
-MODELS = ("kokoro", "indicf5")
+MODELS = ("kokoro", "indicf5", "parler", "xtts_hindi")
 TARGET_SR = 8000
 
 

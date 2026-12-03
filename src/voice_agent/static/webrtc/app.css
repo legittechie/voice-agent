@@ -1,0 +1,66 @@
+:root {
+  color-scheme: light;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  background: #f4f6f8;
+  color: #122;
+}
+main {
+  max-width: 40rem;
+  margin: 2rem auto;
+  padding: 1.25rem 1.5rem;
+  background: #fff;
+  border: 1px solid #d7dde3;
+}
+h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.4rem;
+}
+.sub {
+  margin: 0 0 1rem;
+  color: #456;
+  font-size: 0.95rem;
+}
+label {
+  display: block;
+  margin-bottom: 0.75rem;
+  font-size: 0.9rem;
+}
+input {
+  display: block;
+  width: 100%;
+  margin-top: 0.35rem;
+  padding: 0.5rem;
+  box-sizing: border-box;
+}
+.row {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+button {
+  padding: 0.5rem 0.9rem;
+  border: 1px solid #9aa7b5;
+  background: #eef2f6;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+#status {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+  color: #345;
+}
+#transcript {
+  min-height: 10rem;
+  padding: 0.75rem;
+  background: #0f1720;
+  color: #d7e2ef;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+}

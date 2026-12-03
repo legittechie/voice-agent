@@ -46,7 +46,7 @@ OPTIONAL_DEFAULTS = {
     "WHISPER_CPP_ROOT": "/Users/dhananjayarya/Whispr/whisper.cpp",
     "WHISPER_CPP_MODEL_PATH": "/Users/dhananjayarya/Whispr/whisper.cpp/models/ggml-medium.bin",
     "LLM_BACKEND": "groq",
-    "GROQ_MODEL": "llama-3.1-8b-instant",
+    "GROQ_MODEL": "openai/gpt-oss-20b",
     "GROQ_MAX_TOKENS": "128",
     "GROQ_REASONING_EFFORT": "low",
     "GROQ_TEMPERATURE": "0.4",

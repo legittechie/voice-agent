@@ -26,6 +26,7 @@ from voice_agent.llm_graph import (
     guard_ungrounded_scheme_reply,
     text_has_lookup_faq,
 )
+from voice_agent.gender_hi import enforce_female_self_hi
 from voice_agent.tts_normalize import strip_tool_call_text
 
 
@@ -177,6 +178,9 @@ class LLMTextSink(FrameProcessor):
             # Never speak tool-call residue or emoji-only junk.
             if re.fullmatch(r"[\s😂🤣😆😁😄.]*", text or ""):
                 text = ""
+            # Kokoro is female; keep Hindi first-person grammar female too.
+            if text:
+                text = enforce_female_self_hi(text)
 
             if self._buffer_for_guard and text:
                 await self.push_frame(LLMTextFrame(text=text), direction)

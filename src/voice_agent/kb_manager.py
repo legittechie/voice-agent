@@ -93,25 +93,34 @@ def list_kb_ids() -> list[str]:
     return out
 
 
-def ingest_kb(kb_id: str, *, rebuild: bool | None = None) -> dict[str, Any]:
+def ingest_kb(
+    kb_id: str,
+    *,
+    rebuild: bool | None = None,
+    replace: bool = False,
+) -> dict[str, Any]:
     """Index one KB into shared Qdrant + in-process BM25. Returns summary."""
     from voice_agent.memory_faq import index_kb_docs
 
     docs = load_kb_docs(kb_id)
     manifest = load_manifest(kb_id)
     version = str(manifest.get("kb_version") or "1")
-    count = index_kb_docs(kb_id, docs, kb_version=version, rebuild=rebuild)
+    count = index_kb_docs(
+        kb_id, docs, kb_version=version, rebuild=rebuild, replace=replace
+    )
     summary = {
         "kb_id": kb_id,
         "kb_version": version,
         "count": count,
         "status": "ok",
+        "replaced": bool(replace),
     }
     logger.info(
-        "kb_indexed kb_id={} version={} count={}",
+        "kb_indexed kb_id={} version={} count={} replace={}",
         kb_id,
         version,
         count,
+        replace,
     )
     return summary
 

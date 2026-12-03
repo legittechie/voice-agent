@@ -1,3 +1,5 @@
-repo=github.com/ai4bharat/IndicF5
-file=prompts/PAN_F_HAPPY_00001.wav
-source=README.md example
+source_wav=/Users/dhananjayarya/Research/voice-agent/spikes/hindi-tts/out/kokoro/devanagari_faq.wav
+source_sr=24000
+prepared_sr=24000
+duration_s=8.610
+note=24kHz for IndicF5 model input; listen via render_pstn_preview.py @ 8kHz

@@ -24,27 +24,35 @@ Project root: this repository (`/Users/dhananjayarya/Research/voice-agent`).
 | [`latency-interruption-handling-addendum.md`](./latency-interruption-handling-addendum.md) | §7 Barge-in / latency |
 | [`deploy/runpod/PHASE8a_DEFERRED.md`](./deploy/runpod/PHASE8a_DEFERRED.md) | §4 Track B |
 | [`spikes/hindi-tts/`](./spikes/hindi-tts/) | §2 Hindi TTS spike (offline scorecard) |
+| [`addendum-webrtc-transport-swap.md`](./addendum-webrtc-transport-swap.md) | §1 dual entry, §6 telephony + **§11 Track C WebRTC** |
+| [`addendum-multi-tenant-architecture.md`](./addendum-multi-tenant-architecture.md) | **§12 Track D Multi-tenant** (provenance: `Voice_AI_Agent_Multi_Tenant_Architecture_Addendum.docx`) |
 | Cursor plans (`phase_*`, `barge-in_*`, `hybrid_faq_*`, …) | Matching §4 phase + topic sections |
 
 ---
 
 ## Locked decisions (summary)
 
-**Two-track delivery**
+**Delivery tracks**
 1. **Track A — Local prototyping:** **EXITED 2026-08-11** — complete voice pipeline on local speech (`ASR_BACKEND=whisper_cpp`, `TTS_BACKEND=kokoro`) + Groq LLM (`llama-3.1-8b-instant`). Evidence dial `e85a96c8` (FAQ×7, spoken Kokoro, genuine barge×2, live cough continue). Identity/slots polish remains debt, not an exit blocker.
-2. **Track B — rural quality + eventual production speech:** **unblocked**. **Next:** Hindi TTS exploration (§2) on local ASR (`whisper_cpp`) as long as possible. **Defer Runpod Whisper (8a)** until ASR latency/scale on local is the critical blocker (or pre-colo). Production TTS (8b) may use Runpod **only if** the chosen model needs rented GPU — prefer local/spike hosts first.
+2. **Track B — rural quality + eventual production speech:** **unblocked**. Hindi TTS exploration (§2) on local ASR (`whisper_cpp`) as long as possible. **Defer Runpod Whisper (8a)** until ASR latency/scale on local is the critical blocker (or pre-colo).
+3. **Track C — WebRTC transport (testing / copilot):** **primary test entry** for Education & Awareness Copilot — browser SmallWebRTC, no Plivo credits. Telephony remains **re-attachable** (`TRANSPORT=plivo`), not deleted (§11).
+4. **Track D — Multi-tenant platform:** **NEXT product platform track** — logical tenants on shared infra; admin documents + scoped RAG + authenticated WebRTC join (§12). Latency polish remains living debt alongside Track D.
 
 | Topic | Lock |
 |---|---|
 | Orchestration | **Pipecat** (not LiveKit) |
-| Telephony | **Plivo Media Streaming** (Answer URL → XML → WSS), not DIY SIP |
+| Primary test transport | **Pipecat SmallWebRTC** (browser) — `TRANSPORT=webrtc` default for this phase |
+| Telephony | **Plivo Media Streaming** (Answer URL → XML → WSS), feature-flagged; not DIY SIP |
+| Tenancy | **Logical** tenants on shared platform; not one physical deploy per customer in V1 (§12) |
+| Auth | **Keycloak** (product) + `AUTH_MODE=dev` break-glass; `WEBRTC_JOIN_SECRET` break-glass only |
+| Metadata / objects | **PostgreSQL** + **MinIO** (or local object dir); Qdrant shared collection filtered by `tenant_id`/`kb_id` |
 | Language | **Hindi + English code-mix (Hinglish)** first |
 | ASR Track A | Local **whisper.cpp** at `/Users/dhananjayarya/Whispr` — multilingual ggml (not `*.en`) |
 | ASR Track B | **Runpod faster-whisper only** when ASR is cut over — no Groq Whisper; not Ollama-as-STT. **Until then keep `whisper_cpp`.** |
 | TTS Track A | **Kokoro** local (pipeline validation; Hindi dialect not final) |
 | TTS Track B | **TBD** after §2 exploration (IndicF5 / fine-tuned XTTS / hybrid); Kokoro not Hindi quality target |
 | LLM | **Groq** both tracks — Track A default `llama-3.1-8b-instant`; GPT-OSS / Scout A/B **deferred** (§2.1) |
-| Memory | Qdrant + Mem0 + Redis wired in Track A Phase 5; kept through Track B. **Copilot:** shared indexes tagged by `kb_id`; JSON flow director (`FLOW_ENGINE`) |
+| Memory | Qdrant + Mem0 + Redis wired in Track A Phase 5; kept through Track B. **Copilot:** shared indexes tagged by `kb_id` / `tenant_id`; JSON flow director (`FLOW_ENGINE`) |
 
 Switches (same code path): `ASR_BACKEND=whisper_cpp|runpod`, `TTS_BACKEND=kokoro|<chosen>`, `GROQ_MODEL=<id>`.
 
@@ -53,34 +61,28 @@ Switches (same code path): `ASR_BACKEND=whisper_cpp|runpod`, `TTS_BACKEND=kokoro
 ## 1. Architecture Overview
 
 ```
-                        Caller (Phone / PSTN)
-                                │
-                                ▼
+     Browser (mic)                         Caller (Phone / PSTN)
+           │                                         │
+           ▼                                         ▼
+ ┌─────────────────────┐              ┌───────────────────────────┐
+ │ SmallWebRTC          │              │ Plivo Media Stream         │
+ │ token + SDP offer    │              │ Answer URL → XML → WSS     │
+ │ PCM @ 16 kHz (cfg)   │              │ PCMU μ-law @ 8 kHz         │
+ └──────────┬──────────┘              └──────────────┬────────────┘
+            │   TRANSPORT=webrtc                      │ TRANSPORT=plivo
+            └──────────────────┬──────────────────────┘
+                               ▼
                   ┌───────────────────────────┐
-                  │  Telephony Layer            │
-                  │  Plivo (PSTN ↔ Media Stream)│
-                  │  Answer URL → XML → WSS     │
-                  │  audio: PCMU μ-law @ 8 kHz  │
-                  └──────────────┬─────────────┘
-                                 │  bidirectional WebSocket
-                                 ▼
-                  ┌───────────────────────────┐
-                  │  Orchestration Server        │
-                  │  • Pipecat                     │
-                  │  • PlivoFrameSerializer        │
-                  │  • Silero VAD                  │
-                  │  • LangGraph / LangChain        │
-                  │  • Barge-in confidence gate    │
-                  └──────┬─────────┬────────┬───────┘
+                  │  start_session (agnostic)   │
+                  │  Pipecat + Silero VAD       │
+                  │  LangGraph + barge-in gate  │
+                  └──────┬─────────┬────────┬───┘
                          │         │        │
-             audio chunk │  text   │  text  │ audio chunk
                          ▼         ▼        ▼
               ┌──────────────┐ ┌────────┐ ┌──────────────┐
-              │ ASR (STT)     │ │ LLM     │ │ TTS           │
-              │ Track A:      │ │ Groq    │ │ Track A:      │
-              │  whisper.cpp  │ │         │ │  Kokoro       │
-              │ Track B:      │ │         │ │ Track B:      │
-              │  Runpod Whisper│ │        │ │  TBD (§2)     │
+              │ ASR           │ │ LLM     │ │ TTS           │
+              │ whisper.cpp / │ │ Groq    │ │ Kokoro / TBD  │
+              │ Runpod later  │ │         │ │               │
               └──────────────┘ └────────┘ └──────────────┘
                          │                        │
                          └──────────┬─────────────┘
@@ -88,10 +90,11 @@ Switches (same code path): `ASR_BACKEND=whisper_cpp|runpod`, `TTS_BACKEND=kokoro
                     ┌───────────────────────────┐
                     │  Memory / State (CPU-only)  │
                     │  Qdrant / Mem0 / Redis       │
+                    │  kb_id scoped at session     │
                     └───────────────────────────┘
 ```
 
-**Audio contract:** Plivo **8 kHz mono μ-law (PCMU)**. Pipeline in/out **8000 Hz**.
+**Audio contract:** configurable via `AUDIO_IN_SAMPLE_RATE` / `AUDIO_OUT_SAMPLE_RATE`. **WebRTC default 16000 Hz.** Plivo adapter forces **8000 Hz mono μ-law (PCMU)**.
 
 ---
 
@@ -306,7 +309,8 @@ Cold-start fillers; Groq LLM fallback OK; never swap ASR off Runpod Whisper **af
 ## 6. Telephony Notes
 
 Plivo cost vs Twilio — re-verify $/min at build time.  
-**Path locked:** Answer URL → XML `<Stream>` → Pipecat WebSocket. No DIY SIP unless Media Streaming fails.  
+**Plivo path locked when `TRANSPORT=plivo`:** Answer URL → XML `<Stream>` → Pipecat WebSocket. No DIY SIP unless Media Streaming fails.  
+**Testing default:** `TRANSPORT=webrtc` — do not require Plivo credits or ngrok for copilot demos. Re-attach: set `TRANSPORT=plivo`, ngrok, `PYTHONPATH=src python -m voice_agent.hook_plivo`, ensure account credits.  
 Runpod speech spend: **TTS rental only if spike/prod model needs it**; **Whisper (8a) deferred** until local ASR is the critical bottleneck or colo starts.
 
 ---
@@ -357,11 +361,13 @@ Live dial: one-word user fragments are effectively ignored. **Keep that for now*
 5b. Hindi FAQ BM25 lexical hygiene (hybrid EN/HI stop preprocess; no iNLTK) — **done 2026-08-12** (`cba0aa4`; §4 Phase 5)  
 5c. Kokoro TTS speaking rate (`TTS_SPEED` / `KOKORO_SPEED`, default 1.25 locked for now) — **done 2026-08-12** (§4 Phase 4a)  
 5d. **Education & Awareness Copilot Framework** — one shared conversation + JSON workflow engine + LanguageManager + hybrid retrieval; **KB Manager** (`kb_id` ingest/index/version); agent instance config (`data/agents/*.json` → `flow_id` + `kb_id`). First instance: Patika schemes (`schemes_v1` / `patika_schemes_v1`). Verify: `voice-agent-verify-flow`, `voice-agent-verify-kb`. Add complexity only if metrics force it.  
-6. **Hindi TTS dialect exploration** ← **next** — IndicF5 / fine-tuned XTTS / Kokoro (§2); keep local whisper.cpp  
-7. Track B TTS wire (8b-shaped) — chosen backend on PSTN  
-8. Latency polish (living) — local stack first  
+6. Hindi TTS dialect exploration — **closed keep Kokoro** (spike S2b); revisit only if dialect SLO fails  
+7. Track B TTS wire (8b-shaped) — chosen backend on PSTN (deferred while Kokoro kept)  
+8. Latency polish (living) — local stack first (ASR dominant)  
 9. Track B ASR — Runpod Whisper (8a) — **deferred as long as possible**  
 10. Track B e2e latency / colo — India prod SLOs (implies Runpod speech)  
+11. **Track D multi-tenant platform** ← **NEXT** — §12; admin docs + Keycloak + scoped WebRTC  
+
 
 ---
 
@@ -380,3 +386,58 @@ Live dial: one-word user fragments are effectively ignored. **Keep that for now*
 1. Edit **this file** first with the decision, owners, and phase impact.  
 2. Update or create a satellite only as a **subset** (checklist / deep excerpt) that links to the section(s) above.  
 3. Never leave a satellite as the only place a locked decision exists.
+
+---
+
+## 11. Track C — WebRTC transport swap (copilot testing)
+
+**Satellite:** [`addendum-webrtc-transport-swap.md`](./addendum-webrtc-transport-swap.md) (execution excerpt; this section wins on conflict).
+
+**Why:** Education & Awareness Copilot does not need a DID for document Q&A testing. Avoid Plivo per-minute cost; full-band mic audio should help Hinglish ASR; browser can later show source passages (UI parked).
+
+| Step | Work | Status |
+|---|---|---|
+| C1 | Inventory telephony surface (Plivo XML/WS/serializer/8 kHz) | Done (addendum Step 1) |
+| C2 | `start_session(...)` transport-agnostic; adapters for Plivo + SmallWebRTC | Implement |
+| C3 | `POST /webrtc/token` — `WEBRTC_JOIN_SECRET` + bind `AGENT_INSTANCE`/`kb_id` | Implement |
+| C4 | Minimal client: Join / Leave / mute / transcript | Implement |
+| C5 | `TRANSPORT=webrtc\|plivo`; Plivo lifespan gated; do not delete phone code | Implement |
+| C6 | `AUDIO_*_SAMPLE_RATE` env (WebRTC 16 kHz; Plivo forces 8 kHz) | Implement |
+| C7 | Per-stage latency JSONL baseline + narrowband downsample comparison run | Implement |
+| C8 | **Parked:** telephony reintro latency A/B vs WebRTC baseline; citation UI. **Full OAuth superseded by §12 Track D (Keycloak).** | Later / → D |
+
+**Isolation rule:** token/session bind supplies an already-scoped `kb_id`; the agent must not look up another tenant mid-session.
+
+**Switches:** `TRANSPORT=webrtc|plivo`, `WEBRTC_JOIN_SECRET`, `AUDIO_IN_SAMPLE_RATE`, `AUDIO_OUT_SAMPLE_RATE`, `LATENCY_BASELINE=1`.
+
+---
+
+## 12. Track D — Multi-tenant application platform
+
+**Satellite:** [`addendum-multi-tenant-architecture.md`](./addendum-multi-tenant-architecture.md) (execution excerpt; this section wins on conflict).  
+**Provenance:** `Voice_AI_Agent_Multi_Tenant_Architecture_Addendum.docx`.
+
+**Why:** Education & Awareness Copilot is multi-customer: each admin uploads documents; their user group talks to a Voice AI agent grounded only in that tenant’s knowledge. “Instance” = **logical tenant space**, not a new server per customer.
+
+| Step | Work | Status |
+|---|---|---|
+| D0 | Promote addendum into master + satellite; journey NEXT = Track D | Done |
+| D1 | PostgreSQL tenant/member/document/agent schema + tenant-context enforcement; seed Patika | Done |
+| D2 | Keycloak JWT (`AUTH_MODE=keycloak`) + `AUTH_MODE=dev` break-glass; RBAC admin/user | Done |
+| D3 | Admin UI `/admin/` + MinIO/local object store + chunk/embed ingest by `tenant_id`; audit | Done |
+| D4 | Authenticated `POST /webrtc/token` binds tenant; offer overwrites claims; user login→Join | Done |
+| D5 | Isolation tests (`voice-agent-verify-tenants`) + compose postgres/keycloak/minio + ops docs | Done |
+
+**Locked decisions**
+
+| Decision | Lock |
+|---|---|
+| Tenancy model | Logical tenants on shared infra; dedicated physical deploy only if required later |
+| Isolation | Every doc/chunk/conversation/config tagged + filtered by `tenant_id`; server-derived context only |
+| Roles | `tenant_admin` vs `tenant_user` |
+| Stack | Keycloak, PostgreSQL, Qdrant (shared + filter), MinIO/S3, FastAPI |
+| Voice bind | Session mint → scoped retrieval handle (same boundary as Track C) |
+
+**Security:** Never trust client-only `tenant_id`. Offer path must **overwrite** `session_id` / `kb_id` / `agent_id` / `tenant_id` from validated token claims. LLM prompts cannot override tenant authorization.
+
+**Switches:** `DATABASE_URL`, `AUTH_MODE=dev|keycloak`, `DEV_AUTH_SECRET`, `KEYCLOAK_*`, `MINIO_*` / `OBJECT_STORE_ROOT`, `WEBRTC_JOIN_SECRET` (break-glass).

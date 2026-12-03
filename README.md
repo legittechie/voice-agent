@@ -1,10 +1,12 @@
-# Voice Agent — Tier-2 BYOM (Plivo ↔ Pipecat)
+# Voice Agent — Tier-2 BYOM (Pipecat · WebRTC + optional Plivo)
 
-Hindi+English code-mix voice agent. **Phase 5 (Track A):** Plivo + Silero VAD + **whisper.cpp** ASR + **Groq** LLM + **Kokoro** TTS + **Qdrant/Mem0/Redis** memory.
+Hindi+English code-mix voice agent. **Phase 5 (Track A) + Track C:** **SmallWebRTC** browser path (default) or Plivo telephony + Silero VAD + **whisper.cpp** ASR + **Groq** LLM + **Kokoro** TTS + **Qdrant/Mem0/Redis** memory.
 
 **Delivery tracks** (see stitching plan):
 1. **Track A:** ✅ exited 2026-08-11 — local whisper.cpp + Groq + Kokoro + memory  
-2. **Track B:** Hindi TTS spike next (keep local ASR); **Runpod Whisper deferred** ([note](deploy/runpod/PHASE8a_DEFERRED.md))
+2. **Track B:** Hindi TTS spike closed keep Kokoro; **Runpod Whisper deferred** ([note](deploy/runpod/PHASE8a_DEFERRED.md))
+3. **Track C:** WebRTC transport swap — primary test entry; Plivo re-attachable (`TRANSPORT=plivo`)
+4. **Track D:** Multi-tenant platform — admin docs + logical tenants ([`addendum-multi-tenant-architecture.md`](addendum-multi-tenant-architecture.md), master §12)
 
 Note: local ASR is **whisper.cpp** (Whispr), not Ollama. Use a **multilingual** ggml model (no `*.en`) for Hinglish — see [`deploy/whisper_cpp/README.md`](deploy/whisper_cpp/README.md).
 
@@ -12,19 +14,41 @@ Note: local ASR is **whisper.cpp** (Whispr), not Ollama. Use a **multilingual** 
 Other plan/addenda files are subsets of that master — if they conflict, the master wins.
 
 ```
-Caller → Plivo → Answer XML → wss:///ws → Pipecat
-                              (PCMU 8 kHz)
-         Pipecat: input → VAD → whisper.cpp → LangGraph tools → Groq → Kokoro → Plivo
+Browser → login → POST /webrtc/token (tenant-bound) → SmallWebRTC → start_session
+Admin   → /admin/ → upload docs → tenant kb_id → Qdrant filter
+Phone   → Plivo Answer XML → /ws (PCMU 8 kHz) → start_session → same pipeline
+         Pipecat: input → VAD → whisper.cpp → LangGraph tools → Groq → Kokoro
                                     ↘ Qdrant FAQ / Mem0 / Redis
 ```
+
+## Rebuild from the archive
+
+This checkout was archived from Python 3.11.6. `.python-version` records that. `requirements.lock` is `pip freeze` of the environment that was on the development Mac. `pyproject.toml` only has minimum ranges, so install the lockfile when you need those versions.
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/pip install -r requirements.lock
+```
+
+Public assets, not stored in git:
+
+- Kokoro voices `hf_alpha` and `af_heart` come from the `pipecat-ai` Kokoro extra. Optional files are `KOKORO_MODEL_PATH` and `KOKORO_VOICES_PATH`.
+- whisper.cpp model `ggml-medium.bin` (multilingual, not `*.en`). The example path on the old Mac was `/Users/dhananjayarya/Whispr/whisper.cpp/models/ggml-medium.bin`. Download the pinned ggml medium model from the whisper.cpp releases and set `WHISPER_CPP_MODEL_PATH`.
+- FAQ embeddings use `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` from Hugging Face.
+- `docker-compose.yml` pins Qdrant `v1.14.0`, Redis `7-alpine`, Postgres `16-alpine`, MinIO `RELEASE.2025-04-22T22-12-26Z`, and Keycloak `26.0`.
+
+`.env` is not in git. Copy `.env.example` and fill Plivo, Groq, and auth secrets locally. `WEBRTC_JOIN_SECRET` and `DEV_AUTH_SECRET` in the example are placeholders.
+
+`spikes/hindi-tts/.venv` and `.venv-s2b` are local virtualenvs and are not archived.
+
+Live Plivo, Groq, and Qdrant are required to place a call. A lockfile install does not prove a live call.
 
 ## Prerequisites
 
 - Python 3.11+
-- Docker (Qdrant + Redis for Phase 5)
-- Plivo account with a voice-capable number
-- `PLIVO_AUTH_ID` + `PLIVO_AUTH_TOKEN` from the [Plivo console](https://console.plivo.com)
-- [ngrok](https://ngrok.com/) (or another HTTPS tunnel) for local dial-in
+- Docker (Qdrant + Redis; Track D also Postgres / MinIO / Keycloak)
+- For **WebRTC** (default): `AUTH_MODE=dev` + `DEV_AUTH_SECRET` (or Keycloak). `WEBRTC_JOIN_SECRET` is break-glass only
+- For **Plivo**: account with a voice-capable number, `PLIVO_AUTH_ID` + `PLIVO_AUTH_TOKEN`, [ngrok](https://ngrok.com/)
 
 ## Setup
 
@@ -33,7 +57,7 @@ cd /Users/dhananjayarya/Research/voice-agent
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
-docker compose up -d   # Qdrant :6333 + Redis :6379 (localhost only)
+docker compose up -d   # Qdrant, Redis, Postgres, MinIO, Keycloak (localhost only)
 ```
 
 ### Settings intake (required values)
@@ -53,11 +77,53 @@ Enter:
 
 Save → **Hook Plivo number** → **Run automatable checks**.
 
-Values are written to `.env` (gitignored). The bot process (`xml_server`) still **exits on startup** if Auth ID/Token are missing (fail closed). Phase 5 also fail-closes if Qdrant or Redis is down.
+Values are written to `.env` (gitignored). With `TRANSPORT=webrtc` (default), the bot fail-closes only if auth (`DEV_AUTH_SECRET` / Keycloak / break-glass `WEBRTC_JOIN_SECRET`) / Groq / Kokoro / whisper / Qdrant / Redis are missing — **not** Plivo. Phase 5 still fail-closes if Qdrant or Redis is down.
+
+## Run WebRTC (browser — default)
+
+Terminal 1 — multilingual whisper.cpp:
+
+```bash
+python3 scripts/start_whisper_server.py
+```
+
+Terminal 2 — memory + Track D backends:
+
+```bash
+docker compose up -d
+```
+
+Terminal 3 — bot (`TRANSPORT=webrtc`):
+
+```bash
+# .env: TRANSPORT=webrtc AUTH_MODE=dev DEV_AUTH_SECRET=… GROQ_API_KEY=…
+# optional break-glass: WEBRTC_JOIN_SECRET=…
+python3 scripts/start_bot.py
+# Admin: http://127.0.0.1:7860/admin/  — login as patika_admin → upload docs
+# Voice: http://127.0.0.1:7860/webrtc/ — login as patika_user → Join
+```
+
+### Multi-tenant (Track D)
+
+- Logical tenants on one shared bot process (not one server per customer).
+- Seed: tenant `patika_schemes` / kb `schemes_v1`, users `patika_admin` + `patika_user`.
+- Isolation check: `voice-agent-verify-tenants`
+- Docs: [`addendum-multi-tenant-architecture.md`](addendum-multi-tenant-architecture.md) · master §12
+
+Latency rows land in [`spikes/webrtc-latency/`](spikes/webrtc-latency/README.md). Narrowband A/B: `AUDIO_IN_SAMPLE_RATE=8000 AUDIO_OUT_SAMPLE_RATE=8000`.
+
+## Re-attach Plivo (telephony)
+
+```bash
+# .env: TRANSPORT=plivo  (+ PLIVO_* + PUBLIC_WS_HOST)
+ngrok http 7860
+PYTHONPATH=src python -m voice_agent.hook_plivo
+python3 scripts/start_bot.py
+```
 
 ## Hook your existing Plivo number
 
-Auth ID/Token alone does **not** route calls here. After settings + tunnel:
+Auth ID/Token alone does **not** route calls here. After settings + tunnel (`TRANSPORT=plivo`):
 
 ```bash
 # tunnel to bot port
@@ -142,8 +208,15 @@ Then dial `PLIVO_PHONE_NUMBER` from an Indian mobile and ask a seeded FAQ (e.g. 
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | Liveness (`phase:5`, `…+qdrant+mem0+redis`) |
-| GET/POST | `/` | Plivo Answer URL → Stream XML |
+| GET | `/health` | Liveness (`transport`, `auth_mode`, sample rates) |
+| GET | `/admin/` | Tenant admin: docs, members, agent config |
+| POST | `/auth/dev-login` | Mint access token (`AUTH_MODE=dev`) |
+| GET | `/auth/me` | Current user + memberships |
+| GET | `/webrtc/` | User Join / Mute / Transcript client |
+| POST | `/webrtc/token` | Mint join token (Bearer membership or break-glass secret) |
+| POST/PATCH | `/webrtc/offer` | SmallWebRTC SDP / ICE (claims overwrite client scope) |
+| GET | `/webrtc/transcript` | Poll live transcript lines |
+| GET/POST | `/` | Plivo Answer URL → Stream XML (`TRANSPORT=plivo` only) |
 | WS | `/ws` | Plivo Media Streaming (μ-law 8 kHz) |
 
 ## Project layout
@@ -163,11 +236,18 @@ src/voice_agent/
 data/faq/schemes.en.json  # English policy pack
 data/faq/schemes.hi.json  # Hindi policy pack
 data/faq/README.md        # Pack format notes
-docker-compose.yml     # Qdrant + Redis (localhost)
+docker-compose.yml     # Qdrant + Redis + Postgres + MinIO + Keycloak
 scripts/purge_caller_memory.py
 ```
 
 ## Verify (concierge)
+
+```bash
+source .venv/bin/activate
+voice-agent-verify-tenants   # Track D isolation
+voice-agent-verify-kb
+voice-agent-verify-flow
+```
 
 ```bash
 docker compose up -d
@@ -185,17 +265,17 @@ Automated in `verify_phase7a`: reliability config, tiered retention config, tier
 
 ## Next phases
 
-**Track A exited 2026-08-11** (stack: whisper.cpp + `llama-3.1-8b-instant` + Kokoro + Qdrant/Mem0).  
-GPT-OSS / Scout A/B remains deferred (master plan §2.1).  
-**Next (Track B):** **Hindi TTS spike** first (keep local whisper.cpp). **Defer Runpod Whisper (8a)** as long as possible. See master §4 / [`tts-hindi-language-strategy-addendum.md`](tts-hindi-language-strategy-addendum.md) / [`deploy/runpod/PHASE8a_DEFERRED.md`](deploy/runpod/PHASE8a_DEFERRED.md).
+**Track A exited.** Hindi TTS spike **closed keep Kokoro**. Track C WebRTC is the primary test entry.  
+**Next (Track D):** multi-tenant admin docs + Keycloak cutover — see master §12 / [`addendum-multi-tenant-architecture.md`](addendum-multi-tenant-architecture.md). Latency polish remains living debt.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| Process exits immediately | Fill `.env` Plivo credentials; start `docker compose up -d` |
+| Process exits immediately | Set `AUTH_MODE=dev` + `DEV_AUTH_SECRET` (or Keycloak / `WEBRTC_JOIN_SECRET`); start `docker compose up -d` |
 | `Qdrant/Redis not reachable` | `docker compose up -d`; URLs must be localhost |
 | Mem0 write errors / TPM | Keep `MEMORY_MEM0_INFER=0`; watch `memory_mem0_write_failed` |
 | No `vad_*` logs | Speak continuously >0.5s; check `audio_flow` frames first |
 | FAQ always miss | Re-seed: `MEMORY_FAQ_REBUILD=1` once, restart bot, then set back to `0` |
+| Cross-tenant answers | Confirm session token `kb_id`; run `voice-agent-verify-tenants` |
 | ngrok interstitial page | Use a free-tier bypass header or paid ngrok |

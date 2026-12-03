@@ -1,0 +1,17 @@
+# Spike S2b venv ONLY — Parler + Hindi XTTS. Never install into project .venv or .venv (IndicF5).
+# python3.10 -m venv .venv-s2b && .venv-s2b/bin/pip install -r requirements-s2b.txt
+
+torch
+torchaudio
+numpy>=1.26,<2.1
+soundfile>=0.12.1
+scipy>=1.13.0,<1.15
+transformers>=4.46.0
+accelerate>=0.33.0
+huggingface_hub>=0.29.0
+sentencepiece
+protobuf
+# Indic Parler-TTS
+git+https://github.com/huggingface/parler-tts.git
+# Hindi XTTS (Coqui)
+TTS>=0.22.0

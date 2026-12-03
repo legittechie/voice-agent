@@ -65,10 +65,13 @@ def main() -> int:
         )
         return 2
 
-    if not token:
+    offline = os.getenv("HF_HUB_OFFLINE", "").strip() in ("1", "true", "yes") or os.getenv(
+        "TRANSFORMERS_OFFLINE", ""
+    ).strip() in ("1", "true", "yes")
+    if not token and not offline:
         print(
             "ERROR: HF_TOKEN not set. Accept https://huggingface.co/ai4bharat/IndicF5 "
-            "then export HF_TOKEN=...",
+            "then export HF_TOKEN=... (or HF_HUB_OFFLINE=1 with a local cache)",
             file=sys.stderr,
         )
         _append_metric(
@@ -80,6 +83,8 @@ def main() -> int:
             }
         )
         return 2
+    if not token and offline:
+        print("HF_TOKEN unset — using local_files_only offline cache")
 
     ref_text = REF_TXT.read_text(encoding="utf-8").strip()
     if not ref_text:
@@ -99,11 +104,12 @@ def main() -> int:
     print(f"loading {REPO_ID} (trust_remote_code=True)…")
     t_load = time.perf_counter()
     try:
-        model = AutoModel.from_pretrained(
-            REPO_ID,
-            trust_remote_code=True,
-            token=token,
-        )
+        load_kw: dict = {"trust_remote_code": True}
+        if token:
+            load_kw["token"] = token
+        if offline:
+            load_kw["local_files_only"] = True
+        model = AutoModel.from_pretrained(REPO_ID, **load_kw)
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR: model load failed: {exc}", file=sys.stderr)
         traceback.print_exc()

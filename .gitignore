@@ -15,11 +15,14 @@ build/
 uv.lock
 data/nltk_data/
 data/checkpoints/
+data/tenants.db
+data/object_store/
 .cursor/
 *.profraw
 
 # Hindi TTS spike — large / local-only artifacts
 spikes/hindi-tts/.venv/
+spikes/hindi-tts/.venv-s2b/
 spikes/hindi-tts/out/**/*.wav
 spikes/hindi-tts/out/**/metrics.jsonl
 spikes/hindi-tts/ref/*.wav
